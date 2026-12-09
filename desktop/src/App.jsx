@@ -436,7 +436,7 @@ export default function App() {
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.heic,.webp,.bmp"
+              accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.heic,.webp,.bmp,.zip"
               style={{ display: 'none' }}
               onChange={(e) => {
                 if (e.target.files?.length) handleFilesSelected(e.target.files);

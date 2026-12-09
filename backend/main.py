@@ -6,6 +6,7 @@ import os
 import shutil
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -342,6 +343,41 @@ def update_settings(payload: SettingsUpdateRequest) -> Dict[str, Any]:
     return get_settings()
 
 
+_SUPPORTED_DOC_EXTENSIONS = {
+    ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".heic", ".webp", ".bmp"
+}
+
+
+def _extract_and_enqueue_zip(zip_path: Path, doc_type: str) -> List[Dict[str, Any]]:
+    """Extract a ZIP archive and enqueue each supported document file found inside."""
+    created: List[Dict[str, Any]] = []
+    extract_dir = UPLOAD_DIR / f"zip_{uuid.uuid4()}"
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                member_name = Path(member.filename).name
+                if not member_name or member_name.startswith("."):
+                    continue
+                ext = Path(member_name).suffix.lower()
+                if ext not in _SUPPORTED_DOC_EXTENSIONS:
+                    continue
+                dest = extract_dir / f"{uuid.uuid4()}{ext}"
+                with zf.open(member) as src, dest.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                doc_rec = _enqueue_file(dest, member_name, doc_type, move_src=True)
+                created.append(doc_rec)
+    finally:
+        # Clean up the temporary extraction directory (files were moved out)
+        try:
+            shutil.rmtree(extract_dir)
+        except Exception:
+            pass
+    return created
+
+
 @app.post("/api/documents/upload")
 async def upload_documents(
     files: List[UploadFile] = File(...),
@@ -355,10 +391,30 @@ async def upload_documents(
         with tmp_path.open("wb") as out:
             while chunk := await f.read(1024 * 1024):
                 out.write(chunk)
-        doc_rec = _enqueue_file(
-            tmp_path, safe_name, doc_type, f.content_type or "", move_src=True
-        )
-        created.append(doc_rec)
+
+        content_type = (f.content_type or "").lower()
+        is_zip = ext == ".zip" or (
+            content_type in ("application/zip", "application/x-zip-compressed")
+        ) or (content_type == "application/octet-stream" and zipfile.is_zipfile(tmp_path))
+        if is_zip:
+            # ZIP archive — extract and enqueue each document inside
+            zip_docs = _extract_and_enqueue_zip(tmp_path, doc_type)
+            if not zip_docs:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"ZIP file '{safe_name}' contains no supported documents "
+                           f"({', '.join(sorted(_SUPPORTED_DOC_EXTENSIONS))}).",
+                )
+            created.extend(zip_docs)
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+        else:
+            doc_rec = _enqueue_file(
+                tmp_path, safe_name, doc_type, f.content_type or "", move_src=True
+            )
+            created.append(doc_rec)
     return {"documents": created}
 
 
@@ -369,7 +425,17 @@ def ingest_paths(payload: IngestPathsRequest) -> Dict[str, Any]:
         p = Path(p_str)
         if not p.exists() or not p.is_file():
             raise HTTPException(status_code=400, detail=f"File not found: {p_str}")
-        created.append(_enqueue_file(p, p.name, payload.doc_type))
+        if p.suffix.lower() == ".zip" or zipfile.is_zipfile(p):
+            zip_docs = _extract_and_enqueue_zip(p, payload.doc_type)
+            if not zip_docs:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"ZIP file '{p.name}' contains no supported documents "
+                           f"({', '.join(sorted(_SUPPORTED_DOC_EXTENSIONS))}).",
+                )
+            created.extend(zip_docs)
+        else:
+            created.append(_enqueue_file(p, p.name, payload.doc_type))
     return {"documents": created}
 
 

@@ -142,12 +142,12 @@ ipcMain.handle('taxlens:getApiBase', () => {
 ipcMain.handle('taxlens:pickFiles', async () => {
   if (!mainWindow) return [];
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: 'Select Tax PDFs, Ledgers, or Scanned Bills',
+    title: 'Select Tax PDFs, Ledgers, Scanned Bills, or ZIP archives',
     properties: ['openFile', 'multiSelections'],
     filters: [
       {
-        name: 'Documents & Images',
-        extensions: ['pdf', 'png', 'jpg', 'jpeg', 'tiff', 'tif', 'heic', 'webp', 'bmp'],
+        name: 'Documents, Images & ZIP',
+        extensions: ['pdf', 'png', 'jpg', 'jpeg', 'tiff', 'tif', 'heic', 'webp', 'bmp', 'zip'],
       },
       { name: 'All Files', extensions: ['*'] },
     ],
