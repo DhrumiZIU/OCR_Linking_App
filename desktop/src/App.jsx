@@ -188,10 +188,9 @@ export default function App() {
     setSelection({ entity: null, focusField: null, highlightQuery });
   };
 
-  // Reverse navigation: click source line → find matching entity in middle panel
+  // Reverse navigation: click source line → highlight matching line in middle panel + entity
   const handleClickSourceLine = useCallback(
     (docId, pageNum, lineBbox, lineText) => {
-      // Find the entity whose bbox (or any field bbox) best overlaps the clicked line
       const overlap = (a, b) => {
         if (!a || !b) return 0;
         const x1 = Math.max(a.x, b.x);
@@ -208,20 +207,50 @@ export default function App() {
 
       let best = null;
       let bestScore = 0;
+      let bestField = null;
       for (const ent of candidates) {
-        const bboxes = [ent.bbox, ...Object.values(ent.field_bboxes || {})].filter(Boolean);
-        for (const b of bboxes) {
+        const fieldEntries = Object.entries(ent.field_bboxes || {}).filter(([, b]) => b);
+        const allBboxes = [
+          ...fieldEntries,
+          ...(ent.bbox ? [['_entity', ent.bbox]] : []),
+        ];
+        for (const [field, b] of allBboxes) {
           const score = overlap(b, lineBbox);
           if (score > bestScore) {
             bestScore = score;
             best = ent;
+            bestField = field === '_entity' ? null : field;
           }
         }
       }
 
-      if (best) {
-        setSelection({ entity: best, focusField: 'total_amount', highlightQuery: '' });
-      }
+      const resolvedField = best
+        ? (bestField ||
+            (best.field_bboxes && Object.keys(best.field_bboxes).length > 0
+              ? Object.keys(best.field_bboxes)[0]
+              : 'total_amount'))
+        : null;
+
+      // Always include bbox data so CleanSheetView can find the matching line.
+      // customLineIdx is intentionally omitted (null) — CleanSheetView resolves it
+      // from customBbox by Y-center proximity.
+      setSelection({
+        entity: best || null,
+        focusField: resolvedField,
+        highlightQuery: best ? '' : (lineText || '').trim(),
+        customBbox: lineBbox,
+        customContextBbox: lineBbox,
+        customDocId: docId,
+        customPage: pageNum,
+        customLineIdx: null,
+        customLineText: lineText || '',
+        customLabel: lineText || 'Source line',
+      });
+
+      // Switch the center panel to the sheet tab so the user immediately sees
+      // the highlighted line in White Page / White Layout / Lines views.
+      setActiveDocId(docId);
+      setTab('sheet');
     },
     [entities]
   );

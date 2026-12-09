@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
   Check,
@@ -103,6 +103,10 @@ export default function CleanSheetView({
   const [editingPage, setEditingPage] = useState(null);
   const [editDraft, setEditDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  // Reverse-nav: { page, lineIdx } resolved from a source-click bbox
+  const [reverseActive, setReverseActive] = useState(null);
+  // Refs keyed by "pageNum-lineIdx" for scroll-into-view
+  const lineRefs = useRef({});
 
   useEffect(() => {
     setPageStart(1);
@@ -126,6 +130,71 @@ export default function CleanSheetView({
   useEffect(() => {
     loadSheet();
   }, [loadSheet]);
+
+  // Reverse navigation: source-panel click → find matching line by bbox Y-center proximity
+  useEffect(() => {
+    const sel = selection;
+    if (
+      !sel?.customBbox ||
+      !selectedDoc ||
+      sel.customDocId !== selectedDoc.id ||
+      sel.customLineIdx != null  // forward nav — already has a line index
+    ) {
+      setReverseActive(null);
+      return;
+    }
+
+    const targetPage = sel.customPage;
+    const targetBbox = sel.customBbox;
+    const targetCy = targetBbox.y + targetBbox.h * 0.5;
+
+    const pg = (sheetData?.pages || []).find((p) => p.page_number === targetPage);
+    if (!pg) {
+      // Page not yet in this window — scroll to it by updating pageStart
+      setPageStart(Math.max(1, targetPage - 1));
+      setReverseActive(null);
+      return;
+    }
+
+    const lines =
+      pg.lines && pg.lines.length > 0
+        ? pg.lines
+        : (pg.raw_text || '')
+            .split('\n')
+            .filter((t) => t.trim())
+            .map((text, idx) => ({
+              text,
+              bbox: { x: 0.06, y: 0.06 + idx * 0.045, w: 0.88, h: 0.032 },
+            }));
+
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    lines.forEach((ln, idx) => {
+      const lnCy = (ln.bbox?.y ?? 0) + (ln.bbox?.h ?? 0.03) * 0.5;
+      const dist = Math.abs(lnCy - targetCy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+    });
+
+    const lineIdx = bestIdx + 1; // 1-indexed, matches lineNum in render
+    setReverseActive({ page: targetPage, lineIdx });
+
+    // Scroll to that line after React paints
+    setTimeout(() => {
+      const key = `${targetPage}-${lineIdx}`;
+      const el = lineRefs.current[key];
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }, [
+    selection?.customBbox,
+    selection?.customDocId,
+    selection?.customPage,
+    selection?.customLineIdx,
+    selectedDoc?.id,
+    sheetData,
+  ]);
 
   const pages = sheetData?.pages || [];
   const totalPages = selectedDoc?.total_pages || 1;
@@ -447,12 +516,16 @@ export default function CleanSheetView({
                         lines.map((ln, idx) => {
                           const lineNum = idx + 1;
                           const isLineActive =
-                            selection?.customDocId === selectedDoc.id &&
-                            selection?.customPage === pg.page_number &&
-                            selection?.customLineIdx === lineNum;
+                            (selection?.customDocId === selectedDoc.id &&
+                              selection?.customPage === pg.page_number &&
+                              selection?.customLineIdx === lineNum) ||
+                            (reverseActive?.page === pg.page_number &&
+                              reverseActive?.lineIdx === lineNum);
+                          const refKey = `${pg.page_number}-${lineNum}`;
                           return (
                             <div
                               key={idx}
+                              ref={(el) => { lineRefs.current[refKey] = el; }}
                               className={`white-paper-line ${isLineActive ? 'active' : ''}`}
                               onClick={() =>
                                 onHighlightWord(
@@ -479,13 +552,17 @@ export default function CleanSheetView({
                         const lineNum = idx + 1;
                         const b = ln.bbox || { x: 0.06, y: 0.06 + idx * 0.04, w: 0.85, h: 0.03 };
                         const isLineActive =
-                          selection?.customDocId === selectedDoc.id &&
-                          selection?.customPage === pg.page_number &&
-                          selection?.customLineIdx === lineNum;
+                          (selection?.customDocId === selectedDoc.id &&
+                            selection?.customPage === pg.page_number &&
+                            selection?.customLineIdx === lineNum) ||
+                          (reverseActive?.page === pg.page_number &&
+                            reverseActive?.lineIdx === lineNum);
                         const fontPx = Math.max(9.5, Math.min(15, (b.h || 0.025) * 560));
+                        const refKey = `${pg.page_number}-${lineNum}`;
                         return (
                           <div
                             key={idx}
+                            ref={(el) => { lineRefs.current[refKey] = el; }}
                             className={`white-layout-token ${isLineActive ? 'active' : ''}`}
                             style={{
                               left: `${Math.max(2, Math.min(92, b.x * 100))}%`,
@@ -517,12 +594,16 @@ export default function CleanSheetView({
                         {lines.map((ln, idx) => {
                           const lineNum = idx + 1;
                           const isLineActive =
-                            selection?.customDocId === selectedDoc.id &&
-                            selection?.customPage === pg.page_number &&
-                            selection?.customLineIdx === lineNum;
+                            (selection?.customDocId === selectedDoc.id &&
+                              selection?.customPage === pg.page_number &&
+                              selection?.customLineIdx === lineNum) ||
+                            (reverseActive?.page === pg.page_number &&
+                              reverseActive?.lineIdx === lineNum);
+                          const refKey = `${pg.page_number}-${lineNum}`;
                           return (
                             <div
                               key={idx}
+                              ref={(el) => { lineRefs.current[refKey] = el; }}
                               className={`sheet-line ${isLineActive ? 'active' : ''}`}
                               onClick={() =>
                                 onHighlightWord(
