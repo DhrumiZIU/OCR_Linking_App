@@ -25,6 +25,7 @@ export default function SourceViewer({
   onPageChange,
   selection, // { entity, focusField, highlightQuery }
   onOpenWhiteDoc,
+  onClickOcrLine, // (docId, pageNum, lineBbox, lineText) => void  — reverse navigation
 }) {
   const [pageData, setPageData] = useState(null);
   const [imgUrl, setImgUrl] = useState('');
@@ -372,17 +373,24 @@ export default function SourceViewer({
               onLoad={() => setImgLoadedSeq((n) => n + 1)}
             />
 
-            {showAllBoxes &&
-              (pageData?.lines || []).map((ln, idx) => (
+            {(pageData?.lines || []).map((ln, idx) => (
                 <div
                   key={idx}
-                  className="bbox-overlay bbox-ocr-line"
-                  title={`${ln.text} (${Math.round((ln.confidence || 0) * 100)}%)`}
+                  className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-line' : ''}`}
+                  title={ln.text}
                   style={{
                     left: `${ln.bbox.x * 100}%`,
                     top: `${ln.bbox.y * 100}%`,
                     width: `${ln.bbox.w * 100}%`,
                     height: `${ln.bbox.h * 100}%`,
+                    pointerEvents: 'auto',
+                    cursor: 'pointer',
+                    background: showAllBoxes ? undefined : 'transparent',
+                    border: showAllBoxes ? undefined : 'none',
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClickOcrLine && onClickOcrLine(doc.id, pageNumber, ln.bbox, ln.text);
                   }}
                 />
               ))}

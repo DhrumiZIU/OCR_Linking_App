@@ -188,6 +188,44 @@ export default function App() {
     setSelection({ entity: null, focusField: null, highlightQuery });
   };
 
+  // Reverse navigation: click source line → find matching entity in middle panel
+  const handleClickSourceLine = useCallback(
+    (docId, pageNum, lineBbox, lineText) => {
+      // Find the entity whose bbox (or any field bbox) best overlaps the clicked line
+      const overlap = (a, b) => {
+        if (!a || !b) return 0;
+        const x1 = Math.max(a.x, b.x);
+        const y1 = Math.max(a.y, b.y);
+        const x2 = Math.min(a.x + a.w, b.x + b.w);
+        const y2 = Math.min(a.y + a.h, b.y + b.h);
+        if (x2 <= x1 || y2 <= y1) return 0;
+        return (x2 - x1) * (y2 - y1);
+      };
+
+      const candidates = entities.filter(
+        (e) => e.doc_id === docId && e.page_number === pageNum
+      );
+
+      let best = null;
+      let bestScore = 0;
+      for (const ent of candidates) {
+        const bboxes = [ent.bbox, ...Object.values(ent.field_bboxes || {})].filter(Boolean);
+        for (const b of bboxes) {
+          const score = overlap(b, lineBbox);
+          if (score > bestScore) {
+            bestScore = score;
+            best = ent;
+          }
+        }
+      }
+
+      if (best) {
+        setSelection({ entity: best, focusField: 'total_amount', highlightQuery: '' });
+      }
+    },
+    [entities]
+  );
+
   const handleHighlightWord = (
     docId,
     pageNum,
@@ -510,6 +548,7 @@ export default function App() {
           onPageChange={setViewerPage}
           selection={selection}
           settings={settings}
+          onClickOcrLine={handleClickSourceLine}
           onReocrDone={async (docId) => {
             await refreshDocuments();
             await refreshEntities(activeDocId || docId);

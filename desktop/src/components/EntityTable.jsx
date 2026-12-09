@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Filter, Search, Table } from 'lucide-react';
 import { formatINR } from '../api';
 
@@ -10,6 +10,14 @@ export default function EntityTable({
 }) {
   const [filterText, setFilterText] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const selectedRowRef = useRef(null);
+
+  // Scroll the selected row into view whenever the selection changes (reverse navigation)
+  useEffect(() => {
+    if (selectedRowRef.current) {
+      selectedRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [selection?.entity?.id]);
 
   const filtered = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -134,6 +142,7 @@ export default function EntityTable({
                 return (
                   <tr
                     key={ent.id}
+                    ref={isSelected ? selectedRowRef : null}
                     className={isSelected ? 'selected-row' : ''}
                     onClick={() => onSelectEntity(ent, 'total_amount')}
                   >
