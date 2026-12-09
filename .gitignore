@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / build output
+desktop/node_modules/
+desktop/dist/
+
+# Local app data: uploaded documents, OCR cache, SQLite DB (may contain client data and API keys)
+backend/data/
+
+# OS / editor
+.DS_Store
+.env
+.env.*
