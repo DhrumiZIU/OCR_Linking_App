@@ -188,9 +188,9 @@ export default function App() {
     setSelection({ entity: null, focusField: null, highlightQuery });
   };
 
-  // Reverse navigation: click source line → highlight matching line in middle panel + entity
+  // Reverse navigation: click source word/line → highlight matching word+line in middle panel + entity
   const handleClickSourceLine = useCallback(
-    (docId, pageNum, lineBbox, lineText) => {
+    (docId, pageNum, lineBbox, lineText, wordBbox = null, wordText = '') => {
       const overlap = (a, b) => {
         if (!a || !b) return 0;
         const x1 = Math.max(a.x, b.x);
@@ -231,20 +231,21 @@ export default function App() {
               : 'total_amount'))
         : null;
 
-      // Always include bbox data so CleanSheetView can find the matching line.
+      // Use word bbox as primary highlight when available (tighter box); line bbox as context.
       // customLineIdx is intentionally omitted (null) — CleanSheetView resolves it
       // from customBbox by Y-center proximity.
       setSelection({
         entity: best || null,
         focusField: resolvedField,
         highlightQuery: best ? '' : (lineText || '').trim(),
-        customBbox: lineBbox,
+        customBbox: wordBbox || lineBbox,
         customContextBbox: lineBbox,
         customDocId: docId,
         customPage: pageNum,
         customLineIdx: null,
         customLineText: lineText || '',
-        customLabel: lineText || 'Source line',
+        customLabel: wordText || lineText || 'Source line',
+        customWordText: wordText || '',
       });
 
       // Switch the center panel to the sheet tab so the user immediately sees

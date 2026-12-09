@@ -374,25 +374,54 @@ export default function SourceViewer({
             />
 
             {(pageData?.lines || []).map((ln, idx) => (
-                <div
-                  key={idx}
-                  className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-line' : ''}`}
-                  title={ln.text}
-                  style={{
-                    left: `${ln.bbox.x * 100}%`,
-                    top: `${ln.bbox.y * 100}%`,
-                    width: `${ln.bbox.w * 100}%`,
-                    height: `${ln.bbox.h * 100}%`,
-                    pointerEvents: 'auto',
-                    cursor: 'pointer',
-                    background: showAllBoxes ? undefined : 'transparent',
-                    border: showAllBoxes ? undefined : 'none',
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onClickOcrLine && onClickOcrLine(doc.id, pageNumber, ln.bbox, ln.text);
-                  }}
-                />
+                <React.Fragment key={idx}>
+                  {/* Line-level overlay — only active when no word data available */}
+                  <div
+                    className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-line' : ''}`}
+                    title={ln.text}
+                    style={{
+                      left: `${ln.bbox.x * 100}%`,
+                      top: `${ln.bbox.y * 100}%`,
+                      width: `${ln.bbox.w * 100}%`,
+                      height: `${ln.bbox.h * 100}%`,
+                      pointerEvents: (ln.words && ln.words.length > 0) ? 'none' : 'auto',
+                      cursor: 'pointer',
+                      background: showAllBoxes ? undefined : 'transparent',
+                      border: showAllBoxes ? undefined : 'none',
+                      zIndex: 1,
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClickOcrLine && onClickOcrLine(doc.id, pageNumber, ln.bbox, ln.text, null, '');
+                    }}
+                  />
+                  {/* Word-level overlays for precise click-to-word navigation */}
+                  {(ln.words || []).map((wb, wi) => {
+                    if (!wb?.bbox?.w) return null;
+                    return (
+                      <div
+                        key={`w-${wi}`}
+                        className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-word' : ''}`}
+                        title={wb.text}
+                        style={{
+                          left: `${wb.bbox.x * 100}%`,
+                          top: `${wb.bbox.y * 100}%`,
+                          width: `${wb.bbox.w * 100}%`,
+                          height: `${wb.bbox.h * 100}%`,
+                          pointerEvents: 'auto',
+                          cursor: 'pointer',
+                          background: showAllBoxes ? 'rgba(99,179,237,0.08)' : 'transparent',
+                          border: showAllBoxes ? '1px solid rgba(99,179,237,0.35)' : 'none',
+                          zIndex: 2,
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onClickOcrLine && onClickOcrLine(doc.id, pageNumber, ln.bbox, ln.text, wb.bbox, wb.text);
+                        }}
+                      />
+                    );
+                  })}
+                </React.Fragment>
               ))}
 
             {searchHighlightBoxes.map((b, idx) => (

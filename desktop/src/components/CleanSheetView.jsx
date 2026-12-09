@@ -179,7 +179,22 @@ export default function CleanSheetView({
     });
 
     const lineIdx = bestIdx + 1; // 1-indexed, matches lineNum in render
-    setReverseActive({ page: targetPage, lineIdx });
+
+    // Find matching word index within the line
+    let wordIdx = null;
+    const targetWordText = (sel.customWordText || '').trim().toLowerCase();
+    if (targetWordText && lines[bestIdx]) {
+      const tokens = (lines[bestIdx].text || '')
+        .split(/(\s+)/)
+        .filter((s) => s && !/^\s+$/.test(s));
+      const wi = tokens.findIndex(
+        (t) => t.trim().toLowerCase() === targetWordText ||
+               normWord(t) === normWord(targetWordText)
+      );
+      if (wi >= 0) wordIdx = wi;
+    }
+
+    setReverseActive({ page: targetPage, lineIdx, wordIdx });
 
     // Scroll to that line after React paints
     setTimeout(() => {
@@ -192,6 +207,7 @@ export default function CleanSheetView({
     selection?.customDocId,
     selection?.customPage,
     selection?.customLineIdx,
+    selection?.customWordText,
     selectedDoc?.id,
     sheetData,
   ]);
@@ -264,10 +280,13 @@ export default function CleanSheetView({
         raw.length
       );
       const isWordActive =
-        selection?.customDocId === selectedDoc.id &&
-        selection?.customPage === pg.page_number &&
-        selection?.customLineIdx === lineNum &&
-        selection?.customWordIdx === currentTokIdx;
+        (selection?.customDocId === selectedDoc.id &&
+          selection?.customPage === pg.page_number &&
+          selection?.customLineIdx === lineNum &&
+          selection?.customWordIdx === currentTokIdx) ||
+        (reverseActive?.page === pg.page_number &&
+          reverseActive?.lineIdx === lineNum &&
+          reverseActive?.wordIdx === currentTokIdx);
 
       return (
         <span

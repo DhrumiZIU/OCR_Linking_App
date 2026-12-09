@@ -515,6 +515,17 @@ table.data-table tbody tr.selected-row {
   background: rgba(56, 189, 248, 0.16);
 }
 
+.bbox-ocr-word {
+  border: 1px solid rgba(99, 179, 237, 0.35);
+  background: rgba(99, 179, 237, 0.08);
+  pointer-events: auto;
+}
+
+.bbox-ocr-word:hover {
+  border-color: rgba(245, 158, 11, 0.9);
+  background: rgba(245, 158, 11, 0.18);
+}
+
 .bbox-secondary {
   border: 1.5px dashed rgba(56, 189, 248, 0.8);
   background: rgba(56, 189, 248, 0.12);
