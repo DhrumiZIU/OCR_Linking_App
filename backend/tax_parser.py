@@ -17,12 +17,14 @@ REF_RE = re.compile(
     re.IGNORECASE,
 )
 DATE_RE = re.compile(
-    r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]?\d{2,4}|\d{4}-\d{2}-\d{2})\b",
+    r"\b(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]?\d{2,4}|\d{4}-\d{2}-\d{2})\b",
     re.IGNORECASE,
 )
 AMOUNT_TOKEN_RE = re.compile(
-    r"(?:(?:₹|Rs\.?|INR)\s*)?(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{2})\b"
+    r"(?:(?:₹|Rs\.?|INR)\s*)?(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{2}|\b\d{4,10}\b)"
 )
+# Plain large integer amounts (e.g., "50000" on a ledger line) — lower priority than formatted
+PLAIN_INT_AMOUNT_RE = re.compile(r"(?<!\d)(\d{4,10})(?!\d)")
 CURRENCY_PREFIX_NUM_RE = re.compile(
     r"(?:₹|Rs\.?|INR)\s*([0-9,]+(?:\.\d{1,2})?)", re.IGNORECASE
 )
@@ -61,8 +63,10 @@ def normalize_date(raw_date: str) -> str:
     formats = [
         "%d/%m/%Y",
         "%d-%m-%Y",
+        "%d.%m.%Y",
         "%d/%m/%y",
         "%d-%m-%y",
+        "%d.%m.%y",
         "%Y-%m-%d",
         "%d-%b-%Y",
         "%d %b %Y",
@@ -70,6 +74,8 @@ def normalize_date(raw_date: str) -> str:
         "%d %B %Y",
         "%d-%b-%y",
         "%d %b %y",
+        "%m/%d/%Y",
+        "%m-%d-%Y",
     ]
     for fmt in formats:
         try:
@@ -93,9 +99,10 @@ def _parse_amount(num_str: str) -> Optional[float]:
 
 def _ocr_fix_alnum_code(text: str, pattern_type: str) -> str:
     """Clean common OCR confusions inside explicit PAN/GSTIN context."""
-    t = re.sub(r"[^A-Z0-9]", "", text.upper())
-    to_digit = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8", "G": "6"}
-    to_alpha = {"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", "6": "G"}
+    # Strip common OCR noise characters before processing
+    t = re.sub(r"[^A-Z0-9]", "", text.upper().replace(" ", "").replace("-", ""))
+    to_digit = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8", "G": "6", "T": "1"}
+    to_alpha = {"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", "6": "G", "4": "A"}
     if pattern_type == "pan" and len(t) == 10:
         chars = list(t)
         for i in (0, 1, 2, 3, 4, 9):
@@ -195,10 +202,26 @@ def _extract_amounts_from_line(text: str) -> List[Tuple[str, float]]:
         if any(not (e <= ss or s >= se) for ss, se in seen_spans):
             continue
         raw = m.group(1)
+        # Skip 4-10 digit plain integers that look like years or ID numbers unless large
+        if raw.isdigit() and len(raw) <= 6:
+            as_int = int(raw)
+            # Likely a year or small code — skip unless it looks like a round money value
+            if 1900 <= as_int <= 2100:
+                continue
         val = _parse_amount(raw)
         if val is not None and val > 0:
             found.append((raw, val))
-    return found
+            seen_spans.append((s, e))
+
+    # De-duplicate keeping first occurrence of same value
+    deduped: List[Tuple[str, float]] = []
+    seen_vals: set = set()
+    for raw, val in found:
+        key = round(val, 2)
+        if key not in seen_vals:
+            deduped.append((raw, val))
+            seen_vals.add(key)
+    return deduped
 
 
 def _group_lines_into_rows(lines: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
@@ -252,12 +275,12 @@ def _parse_single_line_or_row(
     mode: str,
 ) -> Optional[Dict[str, Any]]:
     row_text = "  ".join(ln["text"] for ln in row_lines).strip()
-    if len(row_text) < 6:
+    if len(row_text) < 4:
         return None
 
-    # Ignore obvious table header lines
+    # Ignore obvious table header lines (must have 3+ header words AND no amounts)
     lower = row_text.lower()
-    header_markers = ("particulars", "deductor name", "date of", "invoice no", "taxable value")
+    header_markers = ("particulars", "deductor name", "date of", "invoice no", "taxable value", "sl no", "s.no")
     if sum(1 for h in header_markers if h in lower) >= 2 and not AMOUNT_TOKEN_RE.search(row_text):
         return None
 

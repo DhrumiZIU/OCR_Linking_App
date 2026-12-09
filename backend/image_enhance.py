@@ -134,6 +134,22 @@ def rotate_right_angle(img: np.ndarray, angle_deg: int) -> np.ndarray:
     return img
 
 
+def _binarize_for_ocr(gray: np.ndarray) -> np.ndarray:
+    """
+    Clean black-on-white binarized image for extremely low-contrast or heavily
+    noise-blurred pages where grayscale tricks fall short.
+    """
+    denoised = cv2.fastNlMeansDenoising(gray, h=12, templateWindowSize=7, searchWindowSize=21)
+    blurred = cv2.GaussianBlur(denoised, (3, 3), 0)
+    _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    adapt = cv2.adaptiveThreshold(denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 10)
+    white_otsu = int(np.sum(otsu == 255))
+    white_adapt = int(np.sum(adapt == 255))
+    best_bin = otsu if white_otsu >= white_adapt else adapt
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 1))
+    return cv2.morphologyEx(best_bin, cv2.MORPH_CLOSE, kernel, iterations=1)
+
+
 def enhance_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> np.ndarray:
     """
     Enhance blurry, faded, shadowed, skewed, or handwritten scans while preserving
@@ -143,8 +159,8 @@ def enhance_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> np.ndarray:
     h, w = work.shape[:2]
 
     # 1. Upscale low-resolution photos/crops so handwriting loops have crisp pixel support
-    if w < 1500:
-        scale = min(2.2, 1650.0 / max(1, w))
+    if w < 1800:
+        scale = min(2.5, 2000.0 / max(1, w))
         work = cv2.resize(work, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
     # 2. Deskew tilted scans/camera shots
@@ -155,30 +171,44 @@ def enhance_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> np.ndarray:
     lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
 
-    # Estimate uneven page lighting / shadow map
-    k_size = max(31, (min(work.shape[:2]) // 18) | 1)
+    # Wider kernel for large page shadows
+    k_size = max(41, (min(work.shape[:2]) // 14) | 1)
     bg = cv2.GaussianBlur(l_ch, (k_size, k_size), 0)
-    bg_safe = np.maximum(bg.astype(np.float32), 20.0)
-    l_norm = np.clip((l_ch.astype(np.float32) / bg_safe) * 232.0, 0, 255).astype(np.uint8)
+    bg_safe = np.maximum(bg.astype(np.float32), 15.0)
+    l_norm = np.clip((l_ch.astype(np.float32) / bg_safe) * 240.0, 0, 255).astype(np.uint8)
 
-    # 4. Gentle edge-preserving denoise (suppresses sensor/paper noise, keeps pen strokes)
-    denoised = cv2.bilateralFilter(l_norm, d=5, sigmaColor=28, sigmaSpace=28)
+    # 4. Edge-preserving denoise with noise-adaptive parameters
+    noise_sigma = 32 if quality.blur_score < 50.0 else 22
+    denoised = cv2.bilateralFilter(l_norm, d=7, sigmaColor=noise_sigma, sigmaSpace=noise_sigma)
 
     # 5. Local CLAHE contrast boost for faint ink / pencil / faded thermal receipts
-    clip_limit = 2.6 if quality.contrast_score < 45.0 else 1.8
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(8, 8))
+    if quality.contrast_score < 30.0:
+        clip_limit, tile = 3.5, (6, 6)
+    elif quality.contrast_score < 55.0:
+        clip_limit, tile = 2.8, (8, 8)
+    else:
+        clip_limit, tile = 2.0, (10, 10)
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile)
     contrasted = clahe.apply(denoised)
 
-    # 6. Adaptive unsharp masking (stronger deblurring when Laplacian variance is low)
-    if quality.blur_score < 60.0:
-        sigma, amount = 1.6, 1.85
+    # 6. Adaptive unsharp masking — stronger when Laplacian variance is very low
+    if quality.blur_score < 30.0:
+        sigma, amount = 2.0, 2.4
+    elif quality.blur_score < 60.0:
+        sigma, amount = 1.7, 2.0
     elif quality.blur_score < 120.0:
-        sigma, amount = 1.3, 1.45
+        sigma, amount = 1.3, 1.6
     else:
-        sigma, amount = 1.0, 1.15
+        sigma, amount = 1.0, 1.2
 
-    blurred = cv2.GaussianBlur(contrasted, (0, 0), sigmaX=sigma)
-    sharpened = cv2.addWeighted(contrasted, 1.0 + amount, blurred, -amount, 0)
+    blurred_g = cv2.GaussianBlur(contrasted, (0, 0), sigmaX=sigma)
+    sharpened = cv2.addWeighted(contrasted, 1.0 + amount, blurred_g, -amount, 0)
+
+    # 7. Blend a binarized layer for extreme blur/contrast cases to get crisper edges
+    if quality.blur_score < 40.0 or quality.contrast_score < 25.0:
+        gray_work = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+        bin_layer = _binarize_for_ocr(gray_work)
+        sharpened = cv2.addWeighted(sharpened, 0.6, bin_layer, 0.4, 0)
 
     merged_lab = cv2.merge([sharpened, a_ch, b_ch])
     return cv2.cvtColor(merged_lab, cv2.COLOR_LAB2BGR)
@@ -193,8 +223,8 @@ def enhance_handwriting_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> n
     work = img_bgr.copy()
     h, w = work.shape[:2]
 
-    if w < 1500:
-        scale = min(1.8, 1650.0 / max(1, w))
+    if w < 1800:
+        scale = min(2.0, 2000.0 / max(1, w))
         work = cv2.resize(work, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
     if abs(quality.skew_angle) >= 0.8:
@@ -203,14 +233,23 @@ def enhance_handwriting_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> n
     lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
 
-    k_size = max(35, (min(work.shape[:2]) // 16) | 1)
+    k_size = max(41, (min(work.shape[:2]) // 14) | 1)
     bg = cv2.GaussianBlur(l_ch, (k_size, k_size), 0)
-    bg_safe = np.maximum(bg.astype(np.float32), 20.0)
-    l_norm = np.clip((l_ch.astype(np.float32) / bg_safe) * 238.0, 0, 255).astype(np.uint8)
+    bg_safe = np.maximum(bg.astype(np.float32), 15.0)
+    l_norm = np.clip((l_ch.astype(np.float32) / bg_safe) * 242.0, 0, 255).astype(np.uint8)
 
-    if quality.blur_score < 130.0:
+    # Sharpen strokes proportional to blur severity
+    if quality.blur_score < 60.0:
+        bl = cv2.GaussianBlur(l_norm, (0, 0), sigmaX=1.2)
+        l_norm = cv2.addWeighted(l_norm, 1.6, bl, -0.6, 0)
+    elif quality.blur_score < 130.0:
         bl = cv2.GaussianBlur(l_norm, (0, 0), sigmaX=1.0)
-        l_norm = cv2.addWeighted(l_norm, 1.35, bl, -0.35, 0)
+        l_norm = cv2.addWeighted(l_norm, 1.4, bl, -0.4, 0)
+
+    # Light CLAHE to lift faint pencil/ink marks
+    clip_limit = 2.5 if quality.contrast_score < 50.0 else 1.6
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(8, 8))
+    l_norm = clahe.apply(l_norm)
 
     merged_lab = cv2.merge([l_norm, a_ch, b_ch])
     return cv2.cvtColor(merged_lab, cv2.COLOR_LAB2BGR)

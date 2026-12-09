@@ -105,14 +105,14 @@ class VisionOcrClient:
 
 def _is_valid_digital_text(text: str) -> bool:
     stripped = text.strip()
-    if len(stripped) < 28:
+    if len(stripped) < 12:
         return False
     printable = sum(1 for ch in stripped if ch.isprintable() and not ch.isspace())
     alnum = sum(1 for ch in stripped if ch.isalnum())
     if printable == 0:
         return False
     # Guard against garbled custom-font CID extraction
-    return (alnum / printable) >= 0.40 and alnum >= 16
+    return (alnum / printable) >= 0.35 and alnum >= 8
 
 
 def extract_digital_pdf_page(page: fitz.Page) -> Optional[Dict[str, Any]]:
@@ -522,16 +522,19 @@ class HybridOcrEngine:
         enhanced_path_str = ""
 
         blur_thresh = float(settings.get("blur_threshold", 110.0))
-        conf_thresh = float(settings.get("confidence_threshold", 0.75))
+        conf_thresh = float(settings.get("confidence_threshold", 0.72))
 
         is_genuinely_blurry = quality.blur_score < blur_thresh
+        raw_conf = float(raw_res.get("meanConfidence") or 0.0)
+        raw_lines = raw_res.get("lines") or []
         needs_enhance = (
             force_engine == "vision_enhanced"
             or is_genuinely_blurry
-            or quality.contrast_score < 35.0
+            or quality.contrast_score < 40.0
             or abs(quality.skew_angle) >= 0.8
-            or float(raw_res.get("meanConfidence") or 0.0) < conf_thresh
-            or len(raw_res.get("lines") or []) == 0
+            or raw_conf < conf_thresh
+            or len(raw_lines) == 0
+            or (len(raw_lines) > 0 and raw_conf < 0.82 and quality.blur_score < blur_thresh * 1.3)
         )
 
         if needs_enhance:
@@ -543,7 +546,8 @@ class HybridOcrEngine:
             enh_path = self.cache_dir / f"{doc_id}_p{page_number}_enh.png"
             save_bgr(enhanced_bgr, enh_path)
             enh_res = self.vision.recognize(enh_path)
-            thresh_ratio = 0.96 if is_genuinely_blurry or force_engine == "vision_enhanced" else 1.02
+            # Prefer enhanced image when it scores at least as well (lower ratio = more eager)
+            thresh_ratio = 0.90 if is_genuinely_blurry or force_engine == "vision_enhanced" else 0.97
             if _score_ocr_result(enh_res) >= _score_ocr_result(raw_res) * thresh_ratio:
                 best_res = enh_res
                 enhanced_used = True
@@ -642,13 +646,13 @@ class HybridOcrEngine:
                 digital["enhanced_image_path"] = ""
                 return digital
 
-        # Tier 2: Render scanned/image PDF page capped to 2200px max side to stay fast & safe on 8GB RAM
+        # Tier 2: Render scanned/image PDF page at higher DPI for better OCR detail
         max_dim = max(float(pdf_page.rect.width), float(pdf_page.rect.height), 1.0)
-        zoom = 200.0 / 72.0
+        zoom = 250.0 / 72.0
         if max_dim < 500:
-            zoom = 260.0 / 72.0
-        if max_dim * zoom > 2200.0:
-            zoom = 2200.0 / max_dim
+            zoom = 300.0 / 72.0
+        if max_dim * zoom > 2800.0:
+            zoom = 2800.0 / max_dim
         pix = pdf_page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
 
         temp_img = self.cache_dir / f"{doc_id}_p{page_number}_scan.png"
