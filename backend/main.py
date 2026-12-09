@@ -2,7 +2,9 @@ import atexit
 import csv
 import hashlib
 import io
+import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -347,6 +349,97 @@ _SUPPORTED_DOC_EXTENSIONS = {
     ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".heic", ".webp", ".bmp"
 }
 
+# Magic-byte signatures for allowed document types
+_BLOCKED_EXTENSIONS = {
+    ".exe", ".dll", ".so", ".dylib", ".bat", ".cmd", ".sh", ".ps1",
+    ".vbs", ".js", ".py", ".rb", ".php", ".pl", ".docm", ".xlsm",
+    ".pptm", ".dotm", ".xltm", ".potm", ".ppam", ".jar", ".class",
+    ".com", ".scr", ".lnk", ".msi", ".dmg", ".app",
+}
+_ZIP_MAX_RATIO = 50
+_ZIP_MAX_UNCOMPRESSED = 500 * 1024 * 1024  # 500 MB
+
+
+def _validate_upload_file(path: Path, original_filename: str) -> None:
+    """
+    Raise HTTPException if the file appears dangerous.
+    Checks: blocked extension, magic bytes mismatch, ZIP bomb.
+    Does NOT execute or interpret any content — purely structural checks.
+    OCR accuracy is unaffected: only the file container is inspected, not OCR processing.
+    """
+    ext = Path(original_filename).suffix.lower()
+
+    if ext in _BLOCKED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '{ext}' is not allowed for security reasons.",
+        )
+
+    # ZIP: check for bombs and blocked inner files
+    if ext == ".zip" or zipfile.is_zipfile(path):
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                total_compressed = sum(i.compress_size for i in zf.infolist())
+                total_uncompressed = sum(i.file_size for i in zf.infolist())
+                if total_uncompressed > _ZIP_MAX_UNCOMPRESSED:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="ZIP archive exceeds the maximum allowed uncompressed size (500 MB).",
+                    )
+                if total_compressed > 0 and (total_uncompressed / total_compressed) > _ZIP_MAX_RATIO:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="ZIP archive has a suspicious compression ratio and was rejected.",
+                    )
+                for member in zf.infolist():
+                    if member.is_dir():
+                        continue
+                    member_ext = Path(member.filename).suffix.lower()
+                    if member_ext in _BLOCKED_EXTENSIONS:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"ZIP contains a blocked file type: '{member_ext}'.",
+                        )
+        except zipfile.BadZipFile:
+            pass
+        return
+
+    # PDF: verify magic bytes; reject embedded JavaScript (catalog-level, not content)
+    file_header = path.read_bytes()[:1024]
+    if ext == ".pdf" or file_header[:5] == b"%PDF-":
+        if b"%PDF-" not in file_header:
+            raise HTTPException(
+                status_code=400,
+                detail="File does not appear to be a valid PDF.",
+            )
+        try:
+            sample = path.read_bytes()[:65536]
+            if re.search(rb"/JavaScript\s", sample) or re.search(rb"/JS\s*<<", sample):
+                raise HTTPException(
+                    status_code=400,
+                    detail="PDF contains embedded JavaScript and was rejected for security.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+        return
+
+    # Images: quick magic-byte check (doesn't affect OCR — just validates container)
+    if ext in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}:
+        header = file_header[:16]
+        is_png = header[:8] == b"\x89PNG\r\n\x1a\n"
+        is_jpg = header[:3] == b"\xff\xd8\xff"
+        is_tif = header[:4] in (b"II*\x00", b"MM\x00*")
+        is_bmp = header[:2] == b"BM"
+        is_webp = header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+        allowed = is_png or is_jpg or is_tif or is_bmp or is_webp
+        if not allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File magic bytes do not match extension '{ext}'. Upload rejected.",
+            )
+
 
 def _extract_and_enqueue_zip(zip_path: Path, doc_type: str) -> List[Dict[str, Any]]:
     """Extract a ZIP archive and enqueue each supported document file found inside."""
@@ -392,6 +485,8 @@ async def upload_documents(
             while chunk := await f.read(1024 * 1024):
                 out.write(chunk)
 
+        _validate_upload_file(tmp_path, safe_name)
+
         content_type = (f.content_type or "").lower()
         is_zip = ext == ".zip" or (
             content_type in ("application/zip", "application/x-zip-compressed")
@@ -425,6 +520,7 @@ def ingest_paths(payload: IngestPathsRequest) -> Dict[str, Any]:
         p = Path(p_str)
         if not p.exists() or not p.is_file():
             raise HTTPException(status_code=400, detail=f"File not found: {p_str}")
+        _validate_upload_file(p, p.name)
         if p.suffix.lower() == ".zip" or zipfile.is_zipfile(p):
             zip_docs = _extract_and_enqueue_zip(p, payload.doc_type)
             if not zip_docs:
@@ -677,29 +773,78 @@ def export_document_clean_sheet(
             headers={"Content-Disposition": f'attachment; filename="{stem}_clear_white.pdf"'},
         )
 
-    if fmt == "csv":
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(["Page", "Line", "Text", "Confidence", "Engine"])
+    if fmt == "json":
+        stored_path = Path(doc.get("stored_path", ""))
+        file_size_bytes = stored_path.stat().st_size if stored_path.exists() else 0
+        summary = doc.get("summary") or {}
+        export_obj: Dict[str, Any] = {
+            "export_metadata": {
+                "exported_at": _now_iso(),
+                "export_format_version": "1.0",
+                "app": "TaxLens OCR",
+            },
+            "source_document": {
+                "id": doc["id"],
+                "filename": doc["filename"],
+                "doc_type": doc.get("doc_type", "other"),
+                "mime_type": doc.get("mime_type", ""),
+                "file_hash_sha256_prefix": doc.get("file_hash", ""),
+                "file_size_bytes": file_size_bytes,
+                "total_pages": doc.get("total_pages", 0),
+                "status": doc.get("status", ""),
+                "created_at": doc.get("created_at", ""),
+                "processing_summary": {
+                    "digital_pages": summary.get("digital_pages", 0),
+                    "ocr_pages": summary.get("ocr_pages", 0),
+                    "enhanced_pages": summary.get("enhanced_pages", 0),
+                    "ai_fallback_pages": summary.get("ai_fallback_pages", 0),
+                    "avg_confidence": summary.get("avg_confidence", 0),
+                    "total_entities": summary.get("total_entities", 0),
+                    "ingest_seconds": summary.get("ingest_seconds", 0),
+                },
+            },
+            "extracted_text": {
+                "total_pages": len(pages),
+                "pages": [],
+            },
+        }
         for pg in pages:
             lines = pg.get("lines") or []
             if not lines and pg.get("raw_text"):
-                lines = [{"text": ln, "confidence": pg.get("mean_confidence", 1.0)} for ln in pg["raw_text"].splitlines()]
-            for i, ln in enumerate(lines, start=1):
-                writer.writerow(
-                    [
-                        pg["page_number"],
-                        i,
-                        ln.get("text", ""),
-                        round(float(ln.get("confidence", 1.0)), 3),
-                        pg.get("mode", ""),
-                    ]
-                )
-        buf.seek(0)
+                lines = [
+                    {"text": ln, "confidence": pg.get("mean_confidence", 1.0)}
+                    for ln in pg["raw_text"].splitlines()
+                ]
+            page_obj: Dict[str, Any] = {
+                "page_number": pg["page_number"],
+                "metadata": {
+                    "mode": pg.get("mode", ""),
+                    "mean_confidence": round(float(pg.get("mean_confidence") or 0), 4),
+                    "enhanced_used": bool(pg.get("enhanced_used")),
+                    "ai_fallback_used": bool(pg.get("ai_fallback_used")),
+                    "blur_score": round(float(pg.get("blur_score") or 0), 3),
+                    "skew_angle": round(float(pg.get("skew_angle") or 0), 3),
+                    "width_px": pg.get("width", 0),
+                    "height_px": pg.get("height", 0),
+                },
+                "raw_text": pg.get("raw_text", ""),
+                "lines": [
+                    {
+                        "line": i + 1,
+                        "text": ln.get("text", ""),
+                        "confidence": round(float(ln.get("confidence", 1.0)), 4),
+                        "bbox": ln.get("bbox"),
+                    }
+                    for i, ln in enumerate(lines)
+                ],
+            }
+            export_obj["extracted_text"]["pages"].append(page_obj)
+
+        json_bytes = json.dumps(export_obj, ensure_ascii=False, indent=2).encode("utf-8")
         return StreamingResponse(
-            iter([buf.getvalue()]),
-            media_type="text/csv",
-            headers={"Content-Disposition": f'attachment; filename="{stem}_clean_sheet.csv"'},
+            iter([json_bytes]),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{stem}_extracted.json"'},
         )
 
     parts = [f"DOCUMENT: {doc['filename']} ({doc.get('doc_type', 'other')})\n"]
@@ -787,7 +932,7 @@ def _crop_bbox_png(
 ) -> bytes:
     import numpy as np
 
-    png_bytes = _render_page_image_bytes(doc, page_meta, page_number, "auto", 210)
+    png_bytes = _render_page_image_bytes(doc, page_meta, page_number, "auto", 900)
     if not bbox or not bbox.get("w"):
         return png_bytes
     arr = np.frombuffer(png_bytes, dtype=np.uint8)
@@ -801,8 +946,8 @@ def _crop_bbox_png(
     bw = max(0.005, min(1.0 - bx, float(bbox["w"])))
     bh = max(0.005, min(1.0 - by, float(bbox["h"])))
 
-    pad_x = max(0.06, bw * 0.35)
-    pad_y = max(0.035, bh * 1.1)
+    pad_x = max(0.015, bw * 0.5)
+    pad_y = max(0.012, bh * 0.8)
     x0 = max(0, int((bx - pad_x) * w))
     y0 = max(0, int((by - pad_y) * h))
     x1 = min(w, int((bx + bw + pad_x) * w))

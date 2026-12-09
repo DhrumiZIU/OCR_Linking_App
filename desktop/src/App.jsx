@@ -188,7 +188,7 @@ export default function App() {
     setSelection({ entity: null, focusField: null, highlightQuery });
   };
 
-  // Reverse navigation: click source word/line → highlight matching word+line in middle panel + entity
+  // Reverse navigation: click source word/line → highlight matching entity row OR sheet line
   const handleClickSourceLine = useCallback(
     (docId, pageNum, lineBbox, lineText, wordBbox = null, wordText = '') => {
       const overlap = (a, b) => {
@@ -231,9 +231,6 @@ export default function App() {
               : 'total_amount'))
         : null;
 
-      // Use word bbox as primary highlight when available (tighter box); line bbox as context.
-      // customLineIdx is intentionally omitted (null) — CleanSheetView resolves it
-      // from customBbox by Y-center proximity.
       setSelection({
         entity: best || null,
         focusField: resolvedField,
@@ -248,10 +245,17 @@ export default function App() {
         customWordText: wordText || '',
       });
 
-      // Switch the center panel to the sheet tab so the user immediately sees
-      // the highlighted line in White Page / White Layout / Lines views.
       setActiveDocId(docId);
-      setTab('sheet');
+
+      // Tab-switching logic (bidirectional):
+      // • On 'entities' tab + found a matching entity  → stay on entities (row highlights)
+      // • On 'entities' tab + no entity matched        → switch to sheet (show raw text)
+      // • On 'sheet' tab (any)                        → stay on sheet
+      // • On any other tab                            → stay where we are
+      setTab((currentTab) => {
+        if (currentTab === 'entities') return best ? 'entities' : 'sheet';
+        return currentTab;
+      });
     },
     [entities]
   );

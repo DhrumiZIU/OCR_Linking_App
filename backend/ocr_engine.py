@@ -13,6 +13,7 @@ from rapidfuzz import fuzz
 from image_enhance import (
     ImageQuality,
     enhance_for_ocr,
+    enhance_handwriting_binarized,
     enhance_handwriting_for_ocr,
     load_upright_bgr,
     measure_image_quality,
@@ -359,6 +360,172 @@ def _merge_ai_lines_with_local_boxes(
     return merged
 
 
+def _word_level_merge(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Given multiple Vision OCR results for the same page (different preprocessing variants),
+    merge at the line level:
+      1. Upgrade existing lines if an alt pass has higher confidence for the same position.
+      2. INSERT lines from alt passes that have no spatial overlap with any existing line
+         (i.e. lines the anchor pass completely missed, e.g. bottom/edge text).
+    """
+    if not results:
+        return {"lines": [], "meanConfidence": 0.0}
+    if len(results) == 1:
+        return results[0]
+
+    # Use the highest-scoring result as the structural anchor
+    best = max(results, key=_score_ocr_result)
+    best_lines = list(best.get("lines") or [])
+    if not best_lines:
+        # Anchor is empty — fall back to the next best non-empty result
+        for alt in sorted(results, key=_score_ocr_result, reverse=True):
+            if alt.get("lines"):
+                return alt
+        return best
+
+    def _y_overlap(b1: Dict, b2: Dict) -> float:
+        by0 = b1.get("y", 0.0);  by1 = by0 + b1.get("h", 0.0)
+        ay0 = b2.get("y", 0.0);  ay1 = ay0 + b2.get("h", 0.0)
+        return max(0.0, min(by1, ay1) - max(by0, ay0))
+
+    for alt in results:
+        if alt is best:
+            continue
+        alt_lines = alt.get("lines") or []
+
+        for a_ln in alt_lines:
+            a_bbox = a_ln.get("bbox") or {}
+            a_txt  = str(a_ln.get("text", "")).strip()
+            a_conf = float(a_ln.get("confidence") or 0.0)
+            if not a_txt:
+                continue
+
+            # Find the best-overlapping anchor line
+            best_overlap = 0.0
+            best_match   = None
+            for b_ln in best_lines:
+                ov = _y_overlap(b_ln.get("bbox") or {}, a_bbox)
+                if ov > best_overlap:
+                    best_overlap = ov
+                    best_match   = b_ln
+
+            if best_match is not None and best_overlap >= 0.003:
+                # Upgrade existing line if alt has better confidence and similar/more content
+                b_conf = float(best_match.get("confidence") or 0.0)
+                b_txt  = str(best_match.get("text", "")).strip()
+                if a_conf > b_conf + 0.06 and len(a_txt) >= len(b_txt) * 0.85:
+                    best_match["text"]       = a_txt
+                    best_match["confidence"] = a_conf
+                    if a_ln.get("words"):
+                        best_match["words"] = a_ln["words"]
+            else:
+                # No spatial overlap with any anchor line → this is a MISSED line; insert it
+                # Only add if confidence is reasonable (avoid noise lines)
+                if a_conf >= 0.35 and len(a_txt) >= 2:
+                    best_lines.append({
+                        "text":       a_txt,
+                        "confidence": a_conf,
+                        "bbox":       a_bbox,
+                        "words":      a_ln.get("words") or [],
+                    })
+
+    # Re-sort all lines top-to-bottom after potential insertions
+    best_lines.sort(key=lambda ln: (
+        round(float((ln.get("bbox") or {}).get("y", 0)), 3),
+        float((ln.get("bbox") or {}).get("x", 0)),
+    ))
+
+    merged_text = "\n".join(ln.get("text", "") for ln in best_lines)
+    confs = [float(ln.get("confidence") or 0.0) for ln in best_lines]
+    mean_conf = sum(confs) / max(1, len(confs))
+    return {
+        **best,
+        "lines":          best_lines,
+        "raw_text":       merged_text,
+        "meanConfidence": mean_conf,
+    }
+
+
+def _run_multi_variant_ocr(
+    bgr: Any,
+    quality: ImageQuality,
+    vision: "VisionOcrClient",
+    cache_dir: Path,
+    tag: str,
+    is_blurry: bool,
+) -> tuple:
+    """
+    Run Vision OCR on multiple preprocessing variants of the same page and return
+    (best_result, enhanced_used, enhanced_path_str).
+
+    Variants tried:
+      0. Raw image (already done by caller — passed in as raw_res if available)
+      1. enhance_for_ocr / enhance_handwriting_for_ocr  (existing)
+      2. enhance_handwriting_binarized                   (new binary pass)
+      3. Each best variant also tried with languageCorrection=False to protect codes/numbers
+
+    Returns the word-level merged best result.
+    """
+    results = []
+    paths_to_clean: List[Path] = []
+    best_enhanced_path = ""
+
+    def _ocr_variant(img_array: Any, suffix: str, lang_corr: bool) -> Dict[str, Any]:
+        p = cache_dir / f"{tag}_{suffix}.png"
+        save_bgr(img_array, p)
+        paths_to_clean.append(p)
+        return vision.recognize(p, language_correction=lang_corr)
+
+    try:
+        # Variant 1: standard blur/handwriting enhancement
+        if is_blurry:
+            enh1 = enhance_for_ocr(bgr, quality)
+        else:
+            enh1 = enhance_handwriting_for_ocr(bgr, quality)
+
+        enh1_path = cache_dir / f"{tag}_enh1.png"
+        save_bgr(enh1, enh1_path)
+        paths_to_clean.append(enh1_path)
+        res1_lc = vision.recognize(enh1_path, language_correction=True)
+        res1_no = vision.recognize(enh1_path, language_correction=False)
+
+        # Pick whichever language-correction setting scores better for this variant
+        res1 = res1_lc if _score_ocr_result(res1_lc) >= _score_ocr_result(res1_no) else res1_no
+        results.append(res1)
+
+        # Track best enhanced path for the caller
+        best_enhanced_path = str(enh1_path)
+
+        # Variant 2: binarized handwriting pipeline (always worth trying for mixed/handwritten)
+        enh2 = enhance_handwriting_binarized(bgr, quality)
+        enh2_path = cache_dir / f"{tag}_enh2.png"
+        save_bgr(enh2, enh2_path)
+        paths_to_clean.append(enh2_path)
+        res2_lc = vision.recognize(enh2_path, language_correction=True)
+        res2_no = vision.recognize(enh2_path, language_correction=False)
+        res2 = res2_lc if _score_ocr_result(res2_lc) >= _score_ocr_result(res2_no) else res2_no
+        results.append(res2)
+
+        # Word-level merge: best structural anchor + word-level upgrades from alt passes
+        merged = _word_level_merge(results)
+
+        # Determine which variant path to surface as the "enhanced" image for the viewer
+        scores = [_score_ocr_result(r) for r in results]
+        best_idx = scores.index(max(scores))
+        best_enhanced_path = str(paths_to_clean[best_idx])
+
+        return merged, True, best_enhanced_path
+
+    finally:
+        # Clean up temp variant files except the one we surface as the enhanced image
+        for p in paths_to_clean:
+            if str(p) != best_enhanced_path and p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+
+
 def run_cloud_vision_ai_fallback(
     image_path: Path, settings: Dict[str, Any], local_lines: List[Dict[str, Any]]
 ) -> Optional[Dict[str, Any]]:
@@ -527,35 +694,42 @@ class HybridOcrEngine:
         is_genuinely_blurry = quality.blur_score < blur_thresh
         raw_conf = float(raw_res.get("meanConfidence") or 0.0)
         raw_lines = raw_res.get("lines") or []
+
+        # Also try languageCorrection=False for the raw pass — protects numeric codes
+        raw_res_no_lc = self.vision.recognize(ocr_source_path, language_correction=False)
+        if _score_ocr_result(raw_res_no_lc) > _score_ocr_result(raw_res):
+            raw_res = raw_res_no_lc
+            raw_conf = float(raw_res.get("meanConfidence") or 0.0)
+            raw_lines = raw_res.get("lines") or []
+        best_res = raw_res
+
+        # Trigger multi-variant enhancement more eagerly than before:
+        # any non-perfect scan, low contrast, skew, missing lines, or sub-0.88 confidence
         needs_enhance = (
-            force_engine == "vision_enhanced"
+            force_engine in ("vision_enhanced", "local_vlm")
             or is_genuinely_blurry
-            or quality.contrast_score < 40.0
-            or abs(quality.skew_angle) >= 0.8
-            or raw_conf < conf_thresh
+            or quality.contrast_score < 55.0
+            or abs(quality.skew_angle) >= 0.6
+            or raw_conf < 0.88
             or len(raw_lines) == 0
-            or (len(raw_lines) > 0 and raw_conf < 0.82 and quality.blur_score < blur_thresh * 1.3)
+            or len(raw_lines) < 3
         )
 
-        if needs_enhance:
-            enhanced_bgr = (
-                enhance_for_ocr(bgr, quality)
-                if is_genuinely_blurry or force_engine == "vision_enhanced"
-                else enhance_handwriting_for_ocr(bgr, quality)
+        if needs_enhance and self.vision.available():
+            tag = f"{doc_id}_p{page_number}"
+            merged, enh_used, enh_path_str = _run_multi_variant_ocr(
+                bgr, quality, self.vision, self.cache_dir, tag, is_genuinely_blurry
             )
-            enh_path = self.cache_dir / f"{doc_id}_p{page_number}_enh.png"
-            save_bgr(enhanced_bgr, enh_path)
-            enh_res = self.vision.recognize(enh_path)
-            # Prefer enhanced image when it scores at least as well (lower ratio = more eager)
-            thresh_ratio = 0.90 if is_genuinely_blurry or force_engine == "vision_enhanced" else 0.97
-            if _score_ocr_result(enh_res) >= _score_ocr_result(raw_res) * thresh_ratio:
-                best_res = enh_res
-                enhanced_used = True
-                enhanced_path_str = str(enh_path)
+            # Accept multi-variant result if it beats raw by even a small margin
+            if _score_ocr_result(merged) >= _score_ocr_result(raw_res) * 0.88:
+                best_res = merged
+                enhanced_used = enh_used
+                enhanced_path_str = enh_path_str
 
         lines = best_res.get("lines") or []
-        mean_conf = float(best_res.get("meanConfidence") or 0.0)
-        raw_text = "\n".join(ln.get("text", "") for ln in lines)
+        # _word_level_merge stores meanConfidence; Vision binary uses meanConfidence too
+        mean_conf = float(best_res.get("meanConfidence") or best_res.get("mean_confidence") or 0.0)
+        raw_text = best_res.get("raw_text") or "\n".join(ln.get("text", "") for ln in lines)
         mode = "vision_ocr_enhanced" if enhanced_used else "vision_ocr"
         ai_fallback_used = False
 

@@ -105,17 +105,28 @@ def measure_image_quality(img_bgr: np.ndarray) -> ImageQuality:
 
 
 def rotate_bound(img: np.ndarray, angle_deg: float) -> np.ndarray:
-    """Rotate image without clipping corners, using white/light paper padding."""
+    """Rotate image without clipping corners — expands canvas to fit rotated content."""
     if abs(angle_deg) < 0.6:
         return img
     h, w = img.shape[:2]
-    center = (w / 2.0, h / 2.0)
-    mat = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
+    cx, cy = w / 2.0, h / 2.0
+    mat = cv2.getRotationMatrix2D((cx, cy), angle_deg, 1.0)
+
+    # Compute new bounding box that contains the full rotated image
+    import math
+    rad = math.radians(abs(angle_deg))
+    new_w = int(math.ceil(w * math.cos(rad) + h * math.sin(rad)))
+    new_h = int(math.ceil(h * math.cos(rad) + w * math.sin(rad)))
+
+    # Shift the rotation matrix to translate the image center to the new canvas center
+    mat[0, 2] += (new_w / 2.0) - cx
+    mat[1, 2] += (new_h / 2.0) - cy
+
     bg_val = (250, 250, 250) if img.ndim == 3 else 250
     return cv2.warpAffine(
         img,
         mat,
-        (w, h),
+        (new_w, new_h),
         flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=bg_val,
@@ -214,42 +225,155 @@ def enhance_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> np.ndarray:
     return cv2.cvtColor(merged_lab, cv2.COLOR_LAB2BGR)
 
 
+def _remove_ruled_lines(gray: np.ndarray) -> np.ndarray:
+    """
+    Detect and remove horizontal ruled lines from notebook/form paper
+    so OCR doesn't confuse them with text strokes.
+    """
+    h, w = gray.shape
+    # Morphological open with a very wide horizontal kernel to isolate ruled lines
+    kw = max(60, w // 8)
+    kernel_h = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, 1))
+    lines_mask = cv2.morphologyEx(gray, cv2.MORPH_OPEN, kernel_h, iterations=1)
+    # Suppress detected line pixels by lifting them back to background (white)
+    # Only suppress if the line pixels are darker than 190 (actual ink lines, not shadow edges)
+    suppress = (lines_mask < 190).astype(np.uint8) * 255
+    result = gray.copy()
+    result[suppress > 0] = 240
+    return result
+
+
+def _isolate_ink_channel(img_bgr: np.ndarray) -> np.ndarray:
+    """
+    Produce a grayscale image with maximally dark ink on white background.
+    Boosts both black ink (all channels dark) and blue ballpoint
+    (R and G low, B relatively lower than white paper) while keeping
+    white paper white — preserving or improving overall contrast.
+    """
+    b, g, r = cv2.split(img_bgr.astype(np.float32))
+
+    # Standard perceptual luminance — dark ink on white (baseline)
+    gray_std = 0.299 * r + 0.587 * g + 0.114 * b
+
+    # Blue ink enhancement: when B > avg(R,G), the pixel has a blue tint.
+    # Subtracting the blue excess makes blue-tinted ink appear darker.
+    avg_rg = (r + g) / 2.0
+    blue_tint = np.maximum(0.0, b - avg_rg)          # positive for blue-tinted pixels
+    ink = np.clip(gray_std - blue_tint * 0.4, 0, 255).astype(np.uint8)
+    return ink
+
+
 def enhance_handwriting_for_ocr(img_bgr: np.ndarray, quality: ImageQuality) -> np.ndarray:
     """
-    Gentle handwriting & notebook lighting normalization:
-    upscales small photos, deskews, and removes uneven paper shadows
-    without distorting thin cursive stroke gaps.
+    Aggressive handwriting enhancement pipeline:
+    - Large upscale to give OCR enough pixel detail on cursive strokes
+    - Blue/black ink isolation so colored paper doesn't dilute ink contrast
+    - Ruled-line removal for notebook/form pages
+    - Strong shadow normalization + CLAHE + sharpening
     """
     work = img_bgr.copy()
     h, w = work.shape[:2]
 
-    if w < 1800:
-        scale = min(2.0, 2000.0 / max(1, w))
+    # Upscale aggressively — handwriting needs 2400+ px width for reliable OCR
+    target_w = 2600
+    if w < target_w:
+        scale = min(3.0, target_w / max(1, w))
         work = cv2.resize(work, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
-    if abs(quality.skew_angle) >= 0.8:
+    if abs(quality.skew_angle) >= 0.6:
         work = rotate_bound(work, quality.skew_angle)
 
-    lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
+    # Ink channel isolation (helps both blue ballpoint and black ink on colored/ruled paper)
+    ink_gray = _isolate_ink_channel(work)
+    gray_work = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
 
-    k_size = max(41, (min(work.shape[:2]) // 14) | 1)
-    bg = cv2.GaussianBlur(l_ch, (k_size, k_size), 0)
-    bg_safe = np.maximum(bg.astype(np.float32), 15.0)
-    l_norm = np.clip((l_ch.astype(np.float32) / bg_safe) * 242.0, 0, 255).astype(np.uint8)
+    # Blend ink-isolated channel with plain grayscale for robustness
+    gray_blend = cv2.addWeighted(gray_work, 0.45, ink_gray, 0.55, 0)
 
-    # Sharpen strokes proportional to blur severity
-    if quality.blur_score < 60.0:
-        bl = cv2.GaussianBlur(l_norm, (0, 0), sigmaX=1.2)
-        l_norm = cv2.addWeighted(l_norm, 1.6, bl, -0.6, 0)
-    elif quality.blur_score < 130.0:
-        bl = cv2.GaussianBlur(l_norm, (0, 0), sigmaX=1.0)
-        l_norm = cv2.addWeighted(l_norm, 1.4, bl, -0.4, 0)
+    # Remove ruled lines before shadow normalization
+    gray_no_lines = _remove_ruled_lines(gray_blend)
 
-    # Light CLAHE to lift faint pencil/ink marks
-    clip_limit = 2.5 if quality.contrast_score < 50.0 else 1.6
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(8, 8))
+    # Shadow normalization: divide by smoothed background estimate
+    k_size = max(51, (min(work.shape[:2]) // 10) | 1)
+    bg = cv2.GaussianBlur(gray_no_lines, (k_size, k_size), 0)
+    bg_safe = np.maximum(bg.astype(np.float32), 10.0)
+    l_norm = np.clip((gray_no_lines.astype(np.float32) / bg_safe) * 245.0, 0, 255).astype(np.uint8)
+
+    # CLAHE — tile size tuned for handwriting character density
+    clip_limit = 3.5 if quality.contrast_score < 45.0 else 2.5
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(6, 6))
     l_norm = clahe.apply(l_norm)
 
-    merged_lab = cv2.merge([l_norm, a_ch, b_ch])
-    return cv2.cvtColor(merged_lab, cv2.COLOR_LAB2BGR)
+    # Strong unsharp mask — handwriting strokes need crisp edges
+    if quality.blur_score < 50.0:
+        sigma, amount = 1.8, 2.8
+    elif quality.blur_score < 110.0:
+        sigma, amount = 1.4, 2.2
+    else:
+        sigma, amount = 1.1, 1.8
+    blurred_g = cv2.GaussianBlur(l_norm, (0, 0), sigmaX=sigma)
+    sharpened = np.clip(
+        l_norm.astype(np.float32) * (1.0 + amount) - blurred_g.astype(np.float32) * amount,
+        0, 255
+    ).astype(np.uint8)
+
+    # For very low contrast, blend in a binarized layer to get hard edges
+    if quality.contrast_score < 35.0 or quality.blur_score < 45.0:
+        denoised = cv2.fastNlMeansDenoising(sharpened, h=10)
+        _, bin_layer = cv2.threshold(denoised, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        sharpened = cv2.addWeighted(sharpened, 0.55, bin_layer, 0.45, 0)
+
+    # Pad all edges so text at the very bottom/top/sides isn't clipped by OCR engine
+    pad = max(24, sharpened.shape[0] // 40)
+    sharpened = cv2.copyMakeBorder(sharpened, pad, pad, pad, pad,
+                                   cv2.BORDER_CONSTANT, value=250)
+
+    # Return as BGR (Vision OCR handles grayscale PNG fine)
+    return cv2.cvtColor(sharpened, cv2.COLOR_GRAY2BGR)
+
+
+def enhance_handwriting_binarized(img_bgr: np.ndarray, quality: ImageQuality) -> np.ndarray:
+    """
+    Pure binarization pipeline variant for handwriting — produces a clean black-on-white
+    image. Used as a second OCR pass variant to compare against the enhanced grayscale pass.
+    """
+    work = img_bgr.copy()
+    h, w = work.shape[:2]
+
+    target_w = 2400
+    if w < target_w:
+        scale = min(3.0, target_w / max(1, w))
+        work = cv2.resize(work, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+
+    if abs(quality.skew_angle) >= 0.6:
+        work = rotate_bound(work, quality.skew_angle)
+
+    ink_gray = _isolate_ink_channel(work)
+    gray_work = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+    gray_blend = cv2.addWeighted(gray_work, 0.4, ink_gray, 0.6, 0)
+    gray_no_lines = _remove_ruled_lines(gray_blend)
+
+    # Denoise before binarization
+    denoised = cv2.fastNlMeansDenoising(gray_no_lines, h=14, templateWindowSize=7, searchWindowSize=21)
+
+    # Otsu global threshold
+    _, otsu = cv2.threshold(denoised, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    # Adaptive threshold (handles uneven lighting better)
+    adapt = cv2.adaptiveThreshold(
+        denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 29, 11
+    )
+
+    # Pick whichever has more white (less ink noise, cleaner background)
+    best = otsu if np.sum(otsu == 255) >= np.sum(adapt == 255) else adapt
+
+    # Light morphological close to reconnect broken strokes
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 1))
+    cleaned = cv2.morphologyEx(best, cv2.MORPH_CLOSE, kernel, iterations=1)
+
+    # Pad edges so bottom/top lines aren't cut during OCR
+    pad = max(24, cleaned.shape[0] // 40)
+    cleaned = cv2.copyMakeBorder(cleaned, pad, pad, pad, pad,
+                                 cv2.BORDER_CONSTANT, value=255)
+
+    return cv2.cvtColor(cleaned, cv2.COLOR_GRAY2BGR)

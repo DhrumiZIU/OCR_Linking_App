@@ -236,7 +236,8 @@ export default function CleanSheetView({
     const a = document.createElement('a');
     a.href = dlUrl;
     const base = selectedDoc.filename.replace(/\.[^/.]+$/, '');
-    a.download = `${base}_clear_white.${fmt}`;
+    const extMap = { pdf: 'pdf', txt: 'txt', json: 'json' };
+    a.download = fmt === 'json' ? `${base}_extracted.json` : `${base}_clear_white.${extMap[fmt] || fmt}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -333,8 +334,8 @@ export default function CleanSheetView({
           <button onClick={() => handleDownload('txt')} disabled={!selectedDoc}>
             <Download size={12} /> .TXT
           </button>
-          <button onClick={() => handleDownload('csv')} disabled={!selectedDoc}>
-            <Download size={12} /> .CSV
+          <button onClick={() => handleDownload('json')} disabled={!selectedDoc}>
+            <Download size={12} /> .JSON
           </button>
         </div>
       </div>

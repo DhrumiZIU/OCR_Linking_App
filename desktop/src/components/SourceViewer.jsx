@@ -1,7 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
   Eye,
   FileSearch,
   Layers,
@@ -19,50 +17,32 @@ const MODE_LABELS = {
   hybrid_ai: { label: 'Hybrid Cloud AI', cls: 'purple' },
 };
 
-export default function SourceViewer({
+// Single page renderer — loads its own image + OCR data lazily
+function PageLayer({
   doc,
-  pageNumber,
-  onPageChange,
-  selection, // { entity, focusField, highlightQuery }
-  onOpenWhiteDoc,
-  onClickOcrLine, // (docId, pageNum, lineBbox, lineText) => void  — reverse navigation
+  pageNum,
+  zoomPct,
+  variant,
+  showAllBoxes,
+  selection,
+  onClickOcrLine,
+  pageRef,
+  isActive,
 }) {
   const [pageData, setPageData] = useState(null);
   const [imgUrl, setImgUrl] = useState('');
-  const [cropUrl, setCropUrl] = useState('');
-  const [variant, setVariant] = useState('auto');
-  const [zoomPct, setZoomPct] = useState(100);
-  const [showAllBoxes, setShowAllBoxes] = useState(false);
-  const [showRawText, setShowRawText] = useState(false);
-  const [jumpInput, setJumpInput] = useState(String(pageNumber || 1));
-  const [imgLoadedSeq, setImgLoadedSeq] = useState(0);
-
-  const scrollWrapRef = useRef(null);
-  const stageRef = useRef(null);
-
-  useEffect(() => {
-    setJumpInput(String(pageNumber || 1));
-  }, [pageNumber]);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    if (!doc || !pageNumber) {
-      setPageData(null);
-      setImgUrl('');
-      return;
-    }
-    const pageReady =
-      doc.status === 'ready' || (doc.processed_pages || 0) >= pageNumber;
-    if (!pageReady) {
-      setPageData(null);
-      setImgUrl('');
-      return;
-    }
+    if (!doc || !pageNum) return;
+    const pageReady = doc.status === 'ready' || (doc.processed_pages || 0) >= pageNum;
+    if (!pageReady) return;
     (async () => {
       try {
         const [detail, url] = await Promise.all([
-          api.getPageDetail(doc.id, pageNumber),
-          api.pageImageUrl(doc.id, pageNumber, variant),
+          api.getPageDetail(doc.id, pageNum),
+          api.pageImageUrl(doc.id, pageNum, variant),
         ]);
         if (!cancelled) {
           setPageData(detail.page);
@@ -72,50 +52,14 @@ export default function SourceViewer({
         if (!cancelled) console.error(e);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [doc?.id, doc?.status, doc?.processed_pages, pageNumber, variant]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const ent = selection?.entity;
-    if (ent && ent.doc_id === doc?.id && ent.page_number === pageNumber) {
-      (async () => {
-        const url = await api.entityCropUrl(ent.id, selection?.focusField || '');
-        if (!cancelled) setCropUrl(url);
-      })();
-    } else if (
-      selection?.customBbox &&
-      selection.customBbox.w > 0 &&
-      selection.customDocId === doc?.id &&
-      selection.customPage === pageNumber
-    ) {
-      (async () => {
-        const url = await api.pageCropUrl(doc.id, pageNumber, selection.customBbox);
-        if (!cancelled) setCropUrl(url);
-      })();
-    } else {
-      setCropUrl('');
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    selection?.entity?.id,
-    selection?.focusField,
-    selection?.customBbox,
-    selection?.customDocId,
-    selection?.customPage,
-    doc?.id,
-    pageNumber,
-  ]);
+    return () => { cancelled = true; };
+  }, [doc?.id, doc?.status, doc?.processed_pages, pageNum, variant]);
 
   const activeBoxes = useMemo(() => {
     if (
       selection?.customBbox &&
       selection.customDocId === doc?.id &&
-      selection.customPage === pageNumber
+      selection.customPage === pageNum
     ) {
       const ctx = selection.customContextBbox;
       const secondaries =
@@ -129,7 +73,7 @@ export default function SourceViewer({
       };
     }
     const ent = selection?.entity;
-    if (!ent || ent.doc_id !== doc?.id || ent.page_number !== pageNumber) {
+    if (!ent || ent.doc_id !== doc?.id || ent.page_number !== pageNum) {
       return { primary: null, secondaries: [], tagText: '' };
     }
     const fieldBoxes = ent.field_bboxes || {};
@@ -139,11 +83,9 @@ export default function SourceViewer({
       ent.bbox ||
       Object.values(fieldBoxes)[0] ||
       null;
-
     const secondaries = Object.entries(fieldBoxes)
       .filter(([k, b]) => b && b.w > 0 && k !== focusField)
       .map(([k, b]) => ({ field: k, bbox: b }));
-
     let tagText = 'Source Match';
     if (focusField === 'total_amount') tagText = `Total: ${formatINR(ent.total_amount)}`;
     else if (focusField === 'tax_amount') tagText = `Tax/TDS: ${formatINR(ent.tax_amount)}`;
@@ -155,9 +97,8 @@ export default function SourceViewer({
     else if (focusField === 'doc_date') tagText = `Date: ${ent.doc_date}`;
     else if (focusField === 'party_name') tagText = `${ent.party_name}`;
     else if (ent.total_amount != null) tagText = `${ent.ref_number || ent.party_name || 'Entry'} • ${formatINR(ent.total_amount)}`;
-
     return { primary, secondaries, tagText };
-  }, [selection, doc?.id, pageNumber]);
+  }, [selection, doc?.id, pageNum]);
 
   const searchHighlightBoxes = useMemo(() => {
     const q = (selection?.highlightQuery || '').trim().toLowerCase();
@@ -168,33 +109,251 @@ export default function SourceViewer({
       const matchingWords = (ln.words || []).filter((wb) =>
         String(wb.text || '').toLowerCase().includes(q)
       );
-      if (matchingWords.length > 0) {
-        matchingWords.forEach((wb) => wordBoxes.push(wb.bbox));
-      } else {
-        wordBoxes.push(ln.bbox);
-      }
+      if (matchingWords.length > 0) matchingWords.forEach((wb) => wordBoxes.push(wb.bbox));
+      else wordBoxes.push(ln.bbox);
     }
     return wordBoxes;
   }, [selection?.highlightQuery, pageData?.lines]);
 
-  // Smoothly auto-scroll container to center on the primary highlighted bounding box
-  useEffect(() => {
-    const targetBox = activeBoxes.primary || searchHighlightBoxes[0];
-    if (!targetBox || !scrollWrapRef.current || !stageRef.current) return;
-    const wrap = scrollWrapRef.current;
-    const stage = stageRef.current;
-    const sw = stage.clientWidth;
-    const sh = stage.clientHeight;
-    if (!sw || !sh) return;
+  return (
+    <div
+      ref={pageRef}
+      data-page={pageNum}
+      style={{
+        width: `${zoomPct}%`,
+        maxWidth: zoomPct === 100 ? '96%' : 'none',
+        marginBottom: 24,
+        flexShrink: 0,
+        position: 'relative',
+      }}
+    >
+      {/* Page number label */}
+      <div style={{
+        position: 'absolute',
+        top: -20,
+        left: 0,
+        fontSize: 10,
+        color: 'var(--text-muted)',
+        userSelect: 'none',
+      }}>
+        Page {pageNum}
+      </div>
 
+      {imgUrl ? (
+        <div className="page-stage" style={{ position: 'relative', display: 'block', overflow: 'visible' }}>
+          <img
+            src={imgUrl}
+            alt={`${doc.filename} page ${pageNum}`}
+            onLoad={() => setImgLoaded(true)}
+            style={{ display: 'block', width: '100%' }}
+          />
+
+          {(pageData?.lines || []).map((ln, idx) => (
+            <React.Fragment key={idx}>
+              <div
+                className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-line' : ''}`}
+                title={ln.text}
+                style={{
+                  left: `${ln.bbox.x * 100}%`,
+                  top: `${ln.bbox.y * 100}%`,
+                  width: `${ln.bbox.w * 100}%`,
+                  height: `${ln.bbox.h * 100}%`,
+                  pointerEvents: (ln.words && ln.words.length > 0) ? 'none' : 'auto',
+                  cursor: 'pointer',
+                  background: showAllBoxes ? undefined : 'transparent',
+                  border: showAllBoxes ? undefined : 'none',
+                  zIndex: 1,
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClickOcrLine && onClickOcrLine(doc.id, pageNum, ln.bbox, ln.text, null, '');
+                }}
+              />
+              {(ln.words || []).map((wb, wi) => {
+                if (!wb?.bbox?.w) return null;
+                return (
+                  <div
+                    key={`w-${wi}`}
+                    className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-word' : ''}`}
+                    title={wb.text}
+                    style={{
+                      left: `${wb.bbox.x * 100}%`,
+                      top: `${wb.bbox.y * 100}%`,
+                      width: `${wb.bbox.w * 100}%`,
+                      height: `${wb.bbox.h * 100}%`,
+                      pointerEvents: 'auto',
+                      cursor: 'pointer',
+                      background: showAllBoxes ? 'rgba(99,179,237,0.08)' : 'transparent',
+                      border: showAllBoxes ? '1px solid rgba(99,179,237,0.35)' : 'none',
+                      zIndex: 2,
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClickOcrLine && onClickOcrLine(doc.id, pageNum, ln.bbox, ln.text, wb.bbox, wb.text);
+                    }}
+                  />
+                );
+              })}
+            </React.Fragment>
+          ))}
+
+          {searchHighlightBoxes.map((b, idx) => (
+            <div
+              key={`srch-${idx}`}
+              className="bbox-overlay bbox-primary"
+              style={{
+                left: `${b.x * 100}%`,
+                top: `${b.y * 100}%`,
+                width: `${b.w * 100}%`,
+                height: `${b.h * 100}%`,
+              }}
+            />
+          ))}
+
+          {activeBoxes.secondaries.map(({ field, bbox }) => (
+            <div
+              key={field}
+              className="bbox-overlay bbox-secondary"
+              style={{
+                left: `${bbox.x * 100}%`,
+                top: `${bbox.y * 100}%`,
+                width: `${bbox.w * 100}%`,
+                height: `${bbox.h * 100}%`,
+              }}
+            />
+          ))}
+
+          {activeBoxes.primary && activeBoxes.primary.w > 0 && (
+            <div
+              className="bbox-overlay bbox-primary"
+              style={{
+                left: `${activeBoxes.primary.x * 100}%`,
+                top: `${activeBoxes.primary.y * 100}%`,
+                width: `${activeBoxes.primary.w * 100}%`,
+                height: `${activeBoxes.primary.h * 100}%`,
+              }}
+            >
+              <div className="bbox-tag">{activeBoxes.tagText}</div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="empty-state" style={{ minHeight: 200 }}>Loading page {pageNum}…</div>
+      )}
+    </div>
+  );
+}
+
+export default function SourceViewer({
+  doc,
+  pageNumber,
+  onPageChange,
+  selection,
+  onOpenWhiteDoc,
+  onClickOcrLine,
+}) {
+  const [variant, setVariant] = useState('auto');
+  const [zoomPct, setZoomPct] = useState(100);
+  const [showAllBoxes, setShowAllBoxes] = useState(false);
+  const [showRawText, setShowRawText] = useState(false);
+  const [activeModeInfo, setActiveModeInfo] = useState({ label: 'Ready', cls: 'blue' });
+  const [activePageData, setActivePageData] = useState(null);
+
+  const scrollWrapRef = useRef(null);
+  const pageRefs = useRef({});
+  const observerRef = useRef(null);
+  // prevent scroll-to feedback loop
+  const scrollingProgrammatically = useRef(false);
+
+  const totalPages = doc?.total_pages || 1;
+
+  // Load active page metadata for toolbar display
+  useEffect(() => {
+    let cancelled = false;
+    if (!doc || !pageNumber) return;
+    const pageReady = doc.status === 'ready' || (doc.processed_pages || 0) >= pageNumber;
+    if (!pageReady) return;
+    (async () => {
+      try {
+        const detail = await api.getPageDetail(doc.id, pageNumber);
+        if (!cancelled) {
+          setActivePageData(detail.page);
+          setActiveModeInfo(MODE_LABELS[detail.page?.mode] || { label: detail.page?.mode || 'Ready', cls: 'blue' });
+        }
+      } catch (e) {}
+    })();
+    return () => { cancelled = true; };
+  }, [doc?.id, pageNumber, doc?.status, doc?.processed_pages]);
+
+  // Set up IntersectionObserver to update pageNumber when user scrolls
+  useEffect(() => {
+    if (observerRef.current) observerRef.current.disconnect();
+    const wrap = scrollWrapRef.current;
+    if (!wrap) return;
+
+    observerRef.current = new IntersectionObserver(
+      (entries) => {
+        if (scrollingProgrammatically.current) return;
+        let best = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.intersectionRatio > bestRatio) {
+            bestRatio = entry.intersectionRatio;
+            best = entry.target;
+          }
+        }
+        if (best) {
+          const pg = parseInt(best.dataset.page, 10);
+          if (!isNaN(pg)) onPageChange(pg);
+        }
+      },
+      { root: wrap, threshold: [0.1, 0.5, 0.9] }
+    );
+
+    // Observe all current page elements
+    Object.values(pageRefs.current).forEach((el) => {
+      if (el) observerRef.current.observe(el);
+    });
+
+    return () => observerRef.current?.disconnect();
+  }, [doc?.id, totalPages, onPageChange]);
+
+  // Register a page ref and observe it
+  const setPageRef = useCallback((pageNum, el) => {
+    pageRefs.current[pageNum] = el;
+    if (el && observerRef.current) observerRef.current.observe(el);
+  }, []);
+
+  // Scroll to page when pageNumber changes externally (e.g. from clicking an entity)
+  useEffect(() => {
+    const el = pageRefs.current[pageNumber];
+    if (!el || !scrollWrapRef.current) return;
+    scrollingProgrammatically.current = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => { scrollingProgrammatically.current = false; }, 800);
+  }, [pageNumber, doc?.id]);
+
+  // Auto-scroll to highlighted bbox within the active page
+  useEffect(() => {
+    const selPage = selection?.entity?.page_number || selection?.customPage;
+    if (!selPage || selPage !== pageNumber) return;
+    const targetBox = selection?.entity?.bbox || selection?.customBbox;
+    if (!targetBox) return;
+    const stageEl = pageRefs.current[pageNumber]?.querySelector('.page-stage');
+    if (!stageEl || !scrollWrapRef.current) return;
+    const wrap = scrollWrapRef.current;
+    const sw = stageEl.clientWidth;
+    const sh = stageEl.clientHeight;
+    if (!sw || !sh) return;
     const cx = (targetBox.x + targetBox.w * 0.5) * sw;
     const cy = (targetBox.y + targetBox.h * 0.5) * sh;
+    const stageTop = stageEl.getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop;
     wrap.scrollTo({
       left: Math.max(0, cx - wrap.clientWidth * 0.5),
-      top: Math.max(0, cy - wrap.clientHeight * 0.45),
+      top: Math.max(0, stageTop + cy - wrap.clientHeight * 0.45),
       behavior: 'smooth',
     });
-  }, [activeBoxes.primary, searchHighlightBoxes, imgLoadedSeq, zoomPct]);
+  }, [selection?.entity?.id, selection?.customBbox, pageNumber]);
 
   if (!doc) {
     return (
@@ -218,12 +377,13 @@ export default function SourceViewer({
     );
   }
 
-  const totalPages = doc.total_pages || 1;
-  const modeInfo = MODE_LABELS[pageData?.mode] || { label: pageData?.mode || 'Ready', cls: 'blue' };
   const activeEnt =
-    selection?.entity && selection.entity.doc_id === doc.id && selection.entity.page_number === pageNumber
+    selection?.entity && selection.entity.doc_id === doc.id
       ? selection.entity
       : null;
+
+  const cropSelection =
+    activeEnt || (selection?.customBbox && selection.customDocId === doc.id && selection.customPage != null);
 
   return (
     <div className="viewer-pane">
@@ -234,59 +394,25 @@ export default function SourceViewer({
             {doc.filename}
           </span>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <button
-            disabled={pageNumber <= 1}
-            onClick={() => onPageChange(Math.max(1, pageNumber - 1))}
-            title="Previous page"
-          >
-            <ChevronLeft size={13} />
-          </button>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const n = parseInt(jumpInput, 10);
-              if (!Number.isNaN(n)) {
-                onPageChange(Math.max(1, Math.min(totalPages, n)));
-              }
-            }}
-            style={{ display: 'flex', alignItems: 'center', gap: 4 }}
-          >
-            <input
-              className="mono"
-              style={{ width: 52, textAlign: 'center', padding: '4px 6px' }}
-              value={jumpInput}
-              onChange={(e) => setJumpInput(e.target.value)}
-            />
-            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              / {totalPages}
-            </span>
-          </form>
-          <button
-            disabled={pageNumber >= totalPages}
-            onClick={() => onPageChange(Math.min(totalPages, pageNumber + 1))}
-            title="Next page"
-          >
-            <ChevronRight size={13} />
-          </button>
-        </div>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+          Page {pageNumber} / {totalPages}
+        </span>
       </div>
 
       <div className="viewer-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span className={`badge ${modeInfo.cls}`}>{modeInfo.label}</span>
-          {pageData && (
+          <span className={`badge ${activeModeInfo.cls}`}>{activeModeInfo.label}</span>
+          {activePageData && (
             <span className="badge mono">
-              Conf {Math.round((pageData.mean_confidence || 0) * 100)}%
+              Conf {Math.round((activePageData.mean_confidence || 0) * 100)}%
             </span>
           )}
-          {pageData && pageData.mode !== 'digital_pdf' && (
+          {activePageData && activePageData.mode !== 'digital_pdf' && (
             <span className="badge mono" title="Laplacian sharpness score">
-              Blur {Math.round(pageData.blur_score)}
+              Blur {Math.round(activePageData.blur_score)}
             </span>
           )}
-          {pageData?.enhanced_used && (
+          {activePageData?.enhanced_used && (
             <button
               onClick={() => setVariant((v) => (v === 'original' ? 'auto' : 'original'))}
               style={{ padding: '4px 8px', fontSize: 11 }}
@@ -320,15 +446,6 @@ export default function SourceViewer({
           >
             <Eye size={12} /> Text
           </button>
-          {onOpenWhiteDoc && (
-            <button
-              onClick={onOpenWhiteDoc}
-              style={{ padding: '4px 8px', fontSize: 11 }}
-              title="Open all extracted text on a clean blank white page"
-            >
-              White Doc
-            </button>
-          )}
           <button onClick={() => setZoomPct((z) => Math.max(60, z - 20))} title="Zoom out">
             <ZoomOut size={12} />
           </button>
@@ -341,7 +458,7 @@ export default function SourceViewer({
         </div>
       </div>
 
-      {showRawText && pageData && (
+      {showRawText && activePageData && (
         <div
           className="mono"
           style={{
@@ -356,151 +473,105 @@ export default function SourceViewer({
             color: '#cbd5e1',
           }}
         >
-          {pageData.raw_text || '(No text extracted on this page)'}
+          {activePageData.raw_text || '(No text extracted on this page)'}
         </div>
       )}
 
-      <div className="viewer-canvas-wrap" ref={scrollWrapRef}>
-        {imgUrl ? (
-          <div
-            className="page-stage"
-            ref={stageRef}
-            style={{ width: `${zoomPct}%`, maxWidth: zoomPct === 100 ? '96%' : 'none' }}
-          >
-            <img
-              src={imgUrl}
-              alt={`${doc.filename} page ${pageNumber}`}
-              onLoad={() => setImgLoadedSeq((n) => n + 1)}
-            />
-
-            {(pageData?.lines || []).map((ln, idx) => (
-                <React.Fragment key={idx}>
-                  {/* Line-level overlay — only active when no word data available */}
-                  <div
-                    className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-line' : ''}`}
-                    title={ln.text}
-                    style={{
-                      left: `${ln.bbox.x * 100}%`,
-                      top: `${ln.bbox.y * 100}%`,
-                      width: `${ln.bbox.w * 100}%`,
-                      height: `${ln.bbox.h * 100}%`,
-                      pointerEvents: (ln.words && ln.words.length > 0) ? 'none' : 'auto',
-                      cursor: 'pointer',
-                      background: showAllBoxes ? undefined : 'transparent',
-                      border: showAllBoxes ? undefined : 'none',
-                      zIndex: 1,
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onClickOcrLine && onClickOcrLine(doc.id, pageNumber, ln.bbox, ln.text, null, '');
-                    }}
-                  />
-                  {/* Word-level overlays for precise click-to-word navigation */}
-                  {(ln.words || []).map((wb, wi) => {
-                    if (!wb?.bbox?.w) return null;
-                    return (
-                      <div
-                        key={`w-${wi}`}
-                        className={`bbox-overlay${showAllBoxes ? ' bbox-ocr-word' : ''}`}
-                        title={wb.text}
-                        style={{
-                          left: `${wb.bbox.x * 100}%`,
-                          top: `${wb.bbox.y * 100}%`,
-                          width: `${wb.bbox.w * 100}%`,
-                          height: `${wb.bbox.h * 100}%`,
-                          pointerEvents: 'auto',
-                          cursor: 'pointer',
-                          background: showAllBoxes ? 'rgba(99,179,237,0.08)' : 'transparent',
-                          border: showAllBoxes ? '1px solid rgba(99,179,237,0.35)' : 'none',
-                          zIndex: 2,
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onClickOcrLine && onClickOcrLine(doc.id, pageNumber, ln.bbox, ln.text, wb.bbox, wb.text);
-                        }}
-                      />
-                    );
-                  })}
-                </React.Fragment>
-              ))}
-
-            {searchHighlightBoxes.map((b, idx) => (
-              <div
-                key={`srch-${idx}`}
-                className="bbox-overlay bbox-primary"
-                style={{
-                  left: `${b.x * 100}%`,
-                  top: `${b.y * 100}%`,
-                  width: `${b.w * 100}%`,
-                  height: `${b.h * 100}%`,
-                }}
-              />
-            ))}
-
-            {activeBoxes.secondaries.map(({ field, bbox }) => (
-              <div
-                key={field}
-                className="bbox-overlay bbox-secondary"
-                style={{
-                  left: `${bbox.x * 100}%`,
-                  top: `${bbox.y * 100}%`,
-                  width: `${bbox.w * 100}%`,
-                  height: `${bbox.h * 100}%`,
-                }}
-              />
-            ))}
-
-            {activeBoxes.primary && activeBoxes.primary.w > 0 && (
-              <div
-                className="bbox-overlay bbox-primary"
-                style={{
-                  left: `${activeBoxes.primary.x * 100}%`,
-                  top: `${activeBoxes.primary.y * 100}%`,
-                  width: `${activeBoxes.primary.w * 100}%`,
-                  height: `${activeBoxes.primary.h * 100}%`,
-                }}
-              >
-                <div className="bbox-tag">{activeBoxes.tagText}</div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="empty-state">Loading page {pageNumber}...</div>
-        )}
+      <div
+        className="viewer-canvas-wrap"
+        ref={scrollWrapRef}
+        style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+      >
+        {Array.from({ length: totalPages }, (_, i) => i + 1).map((pg) => (
+          <PageLayer
+            key={`${doc.id}-p${pg}`}
+            doc={doc}
+            pageNum={pg}
+            zoomPct={zoomPct}
+            variant={variant}
+            showAllBoxes={showAllBoxes}
+            selection={selection}
+            onClickOcrLine={onClickOcrLine}
+            pageRef={(el) => setPageRef(pg, el)}
+            isActive={pg === pageNumber}
+          />
+        ))}
       </div>
 
-      {(activeEnt || (selection?.customBbox && selection.customDocId === doc.id && selection.customPage === pageNumber)) && (
-        <div className="proof-strip">
-          {cropUrl && <img className="proof-crop" src={cropUrl} alt="Source crop" />}
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span className="badge amber">
-                Source Proof • Page {activeEnt ? activeEnt.page_number : pageNumber}
-              </span>
-              <span className="badge blue">
-                {activeBoxes.tagText}
-              </span>
-              <span className="badge mono">
-                Conf {Math.round(((activeEnt ? activeEnt.confidence : pageData?.mean_confidence) || 0) * 100)}%
-              </span>
-            </div>
-            <div
-              className="mono"
-              style={{
-                marginTop: 5,
-                fontSize: 11,
-                color: 'var(--text-muted)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={activeEnt ? activeEnt.raw_snippet : selection?.customLineText}
-            >
-              {activeEnt ? activeEnt.raw_snippet : selection?.customLineText || activeBoxes.tagText}
-            </div>
-          </div>
-        </div>
+      {cropSelection && (
+        <CropStrip
+          doc={doc}
+          pageNumber={pageNumber}
+          activeEnt={activeEnt}
+          selection={selection}
+          activePageData={activePageData}
+        />
       )}
+    </div>
+  );
+}
+
+function CropStrip({ doc, pageNumber, activeEnt, selection, activePageData }) {
+  const [cropUrl, setCropUrl] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    // Always prefer the precise clicked bbox (word or line) for the crop image.
+    // Use selection.customPage directly — not pageNumber — so multi-page docs work correctly.
+    const hasCustomBbox =
+      selection?.customBbox &&
+      selection.customBbox.w > 0 &&
+      selection.customDocId === doc?.id &&
+      selection.customPage != null;
+
+    if (hasCustomBbox) {
+      (async () => {
+        const url = await api.pageCropUrl(doc.id, selection.customPage, selection.customBbox);
+        if (!cancelled) setCropUrl(url);
+      })();
+    } else if (activeEnt && activeEnt.doc_id === doc?.id) {
+      (async () => {
+        const url = await api.entityCropUrl(activeEnt.id, selection?.focusField || '');
+        if (!cancelled) setCropUrl(url);
+      })();
+    } else {
+      setCropUrl('');
+    }
+    return () => { cancelled = true; };
+  }, [activeEnt?.id, selection?.focusField, selection?.customBbox, selection?.customDocId, selection?.customPage, doc?.id, pageNumber]);
+
+  const tagText = activeEnt
+    ? (activeEnt.ref_number || activeEnt.party_name || 'Entry')
+    : (selection?.customLabel || 'Selected Word');
+
+  return (
+    <div className="proof-strip">
+      {cropUrl && <img className="proof-crop" src={cropUrl} alt="Source crop" />}
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span className="badge amber">
+            Source Proof • Page {activeEnt ? activeEnt.page_number : pageNumber}
+          </span>
+          <span className="badge blue">{tagText}</span>
+          <span className="badge mono">
+            Conf {Math.round(((activeEnt ? activeEnt.confidence : activePageData?.mean_confidence) || 0) * 100)}%
+          </span>
+        </div>
+        <div
+          className="mono"
+          style={{
+            marginTop: 5,
+            fontSize: 11,
+            color: 'var(--text-muted)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+          title={activeEnt ? activeEnt.raw_snippet : selection?.customLineText}
+        >
+          {activeEnt ? activeEnt.raw_snippet : selection?.customLineText || tagText}
+        </div>
+      </div>
     </div>
   );
 }
