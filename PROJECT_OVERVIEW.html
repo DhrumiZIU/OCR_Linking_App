@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>TaxLens OCR — Project Overview & Workflow</title>
+<title>OCR — Project Overview &amp; Workflow</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#e6edf3;min-height:100vh;padding:32px 24px}
@@ -22,18 +22,23 @@
   .b-amber{background:#2d1f03;color:#e3b341;border:1px solid #9e6a03}
   .b-purple{background:#1e1030;color:#bc8cff;border:1px solid #6e40c9}
   .b-red{background:#2d0f0f;color:#f85149;border:1px solid #da3633}
+  .b-teal{background:#0d2d2d;color:#39d353;border:1px solid #1a7f37}
   .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
   .flow{margin-top:8px;overflow-x:auto}
   svg text{font-family:'Segoe UI',system-ui,sans-serif}
   .pros-cons{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px}
   code{background:#161b22;color:#79c0ff;padding:1px 5px;border-radius:4px;font-size:.82rem}
+  table{width:100%;border-collapse:collapse;font-size:.82rem;margin-top:8px}
+  th{background:#161b22;color:#79c0ff;padding:7px 10px;text-align:left;border:1px solid #30363d}
+  td{padding:6px 10px;border:1px solid #21262d;color:#c9d1d9}
+  tr:nth-child(even) td{background:#0d1117}
   @media(max-width:600px){.pros-cons{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 
-<h1>🔍 TaxLens OCR</h1>
-<div class="sub">Offline Hybrid OCR · Tax Compliance · Click-to-Source Document Reconciliation · Desktop App</div>
+<h1>🔍 OCR</h1>
+<div class="sub">Cross-Platform Offline Hybrid OCR · Tax Compliance · Click-to-Source Document Reconciliation · Desktop App</div>
 
 <!-- TECH STACK -->
 <h2>Tech Stack</h2>
@@ -48,8 +53,9 @@
     </div>
     <ul style="margin-top:10px">
       <li>Electron wraps React SPA as desktop app</li>
-      <li>Vite for fast build & hot reload</li>
-      <li>No UI framework — pure CSS design system</li>
+      <li>Vite for fast build &amp; hot reload</li>
+      <li>No UI framework — pure CSS design system (dark theme)</li>
+      <li>3-pane layout: Sidebar / Center / Source Viewer</li>
     </ul>
   </div>
   <div class="card">
@@ -64,31 +70,32 @@
       <li>FastAPI REST API, spawned as subprocess by Electron</li>
       <li>SQLite for all doc/entity/page metadata</li>
       <li>Auto port-finding from 18765</li>
+      <li>ThreadPoolExecutor for async page processing</li>
     </ul>
   </div>
   <div class="card">
-    <h3>OCR Engines</h3>
+    <h3>OCR Engines (Auto-Selected)</h3>
     <div class="tags">
-      <span class="badge b-purple">Apple Vision</span>
-      <span class="badge b-amber">mlx-vlm (Local AI)</span>
-      <span class="badge b-red">Gemini / OpenAI</span>
-      <span class="badge b-green">PyMuPDF</span>
+      <span class="badge b-purple">Apple Vision (macOS ~99%)</span>
+      <span class="badge b-teal">PaddleOCR (~97%)</span>
+      <span class="badge b-blue">EasyOCR (~82%)</span>
     </div>
     <ul style="margin-top:10px">
-      <li>Tier 1 — PyMuPDF: digital text extraction</li>
-      <li>Tier 2 — Apple VisionKit (Swift binary): fast scan OCR</li>
-      <li>Tier 3 — mlx-vlm: local LLM for hard handwriting</li>
-      <li>Tier 4 — Cloud AI: Gemini / GPT-4o fallback</li>
+      <li>Tier 1 — PyMuPDF: fast digital PDF text</li>
+      <li>Tier 2 — Swift Vision OR PaddleOCR OR EasyOCR (auto-picked)</li>
+      <li>Tier 3A — mlx-vlm: local VLM (Apple Silicon only)</li>
+      <li>Tier 3B — Gemini / GPT-4o: Cloud AI fallback (optional)</li>
     </ul>
   </div>
   <div class="card">
     <h3>Image Processing</h3>
     <div class="tags">
       <span class="badge b-green">OpenCV</span>
-      <span class="badge b-green">Pillow</span>
       <span class="badge b-green">NumPy</span>
+      <span class="badge b-green">PyMuPDF</span>
     </div>
     <ul style="margin-top:10px">
+      <li>Auto orientation detection (90°/180°/270° correction)</li>
       <li>LAB colorspace shadow normalisation</li>
       <li>CLAHE contrast enhancement (clip 3.5)</li>
       <li>Deskew with canvas expansion, unsharp masking</li>
@@ -98,51 +105,92 @@
   </div>
 </div>
 
+<!-- OCR ENGINE SELECTION -->
+<h2>OCR Engine Auto-Selection</h2>
+<div class="card" style="max-width:720px">
+  <h3>create_ocr_client() — priority waterfall</h3>
+  <table>
+    <tr><th>Priority</th><th>Engine</th><th>Platform</th><th>Accuracy</th><th>Requirement</th></tr>
+    <tr><td>1</td><td>Apple VisionKit (Swift binary)</td><td>macOS only</td><td>~99%</td><td>bin/vision_ocr present</td></tr>
+    <tr><td>2</td><td>PaddleOCR</td><td>Windows / Linux / Mac</td><td>~97%</td><td>Python ≤3.12 + paddlepaddle</td></tr>
+    <tr><td>3</td><td>EasyOCR</td><td>All OS (Python 3.15+)</td><td>~82%</td><td>easyocr package</td></tr>
+  </table>
+  <ul style="margin-top:10px">
+    <li>All engines expose the same <code>recognize()</code> interface — the pipeline is engine-agnostic</li>
+    <li>GPU auto-detected on all engines (CUDA / MPS / CPU fallback)</li>
+    <li>Lazy-loaded on first call; thread-safe via per-engine lock</li>
+  </ul>
+</div>
+
 <!-- FEATURES -->
 <h2>Features</h2>
 <div class="grid">
   <div class="card">
     <h3>Document Ingestion</h3>
     <ul>
-      <li>Upload PDF, PNG, JPG, TIFF, BMP, WebP, ZIP archives</li>
-      <li>Auto document-type detection (Invoice, 26AS, Ledger…)</li>
-      <li>Drag & drop or Browse Local Files</li>
-      <li>Security: magic bytes, ZIP bomb, PDF JS, blocked extensions</li>
+      <li>Upload PDF, PNG, JPG, TIFF, BMP, WebP, HEIC, ZIP archives</li>
+      <li>Auto document-type detection (8 types: 26AS, AIS, GSTR-2B, ITR, Ledger, Bank, Invoice, Other)</li>
+      <li>Drag &amp; drop or Browse Local Files</li>
+      <li>ZIP batch ingestion — extracts all supported files inside</li>
+      <li>Security: magic bytes, ZIP bomb ratio, PDF JS scan, blocked extensions</li>
     </ul>
   </div>
   <div class="card">
-    <h3>OCR & Extraction</h3>
+    <h3>OCR &amp; Extraction</h3>
     <ul>
-      <li>4-tier hybrid OCR pipeline (auto-selects best tier)</li>
+      <li>4-tier hybrid OCR (auto-selects best tier per page)</li>
+      <li>Cross-platform engine: Swift → PaddleOCR → EasyOCR</li>
+      <li>Auto orientation correction before OCR (90°/180°/270°)</li>
       <li>Multi-variant: 2 enhancements × 2 lang-correction = 4 passes</li>
-      <li>Word-level merge of all passes for maximum accuracy</li>
-      <li>Confidence scoring & blur detection per page</li>
+      <li>Word-level merge: upgrade lines + insert missed lines</li>
+      <li>Per-page re-OCR with engine selection</li>
+      <li>Manual page rotation with fresh re-scan</li>
     </ul>
   </div>
   <div class="card">
     <h3>Tax Intelligence</h3>
     <ul>
-      <li>Structured extraction: GSTIN, PAN, TAN, amounts, dates</li>
-      <li>Match & Reconcile across documents (fuzzy matching)</li>
+      <li>Structured extraction: GSTIN, PAN, TAN, amounts, dates, TDS sections</li>
+      <li>OCR confusion correction for PAN/GSTIN (O↔0, I↔1, etc.)</li>
+      <li>Document classification via keyword hints (8 types)</li>
+      <li>Match &amp; Reconcile across documents (fuzzy matching)</li>
       <li>Mismatch detection with amount-diff highlighting</li>
       <li>1000-Page full-text search</li>
     </ul>
   </div>
   <div class="card">
-    <h3>Navigation & Export</h3>
+    <h3>Navigation &amp; Export</h3>
     <ul>
-      <li>Bidirectional click-to-source: entity row ↔ source word</li>
-      <li>Source viewer scrollable across all pages</li>
-      <li>Clear White Doc view with text overlay</li>
-      <li>Export: JSON (with metadata), TXT, White PDF, CSV</li>
+      <li>Bidirectional click-to-source: entity row ↔ source document word</li>
+      <li>Reverse: click OCR word → highlight entity row or sheet line</li>
+      <li>Drag-to-pan + horizontal scroll when zoomed in Source Viewer</li>
+      <li>Clear White Doc — editable, filterable, copy-able clean text</li>
+      <li>Export: JSON (metadata + per-line bboxes), TXT, White PDF, CSV</li>
+      <li>Demo sample pack (26AS, Tally Ledger, blurry bill)</li>
     </ul>
   </div>
+</div>
+
+<!-- SUPPORTED DOC TYPES -->
+<h2>Supported Document Types</h2>
+<div class="card" style="max-width:720px">
+  <table>
+    <tr><th>Type</th><th>Key</th><th>Auto-detected by</th></tr>
+    <tr><td>Form 26AS</td><td><code>form_26as</code></td><td>"26as", "deductor", "bsr code"</td></tr>
+    <tr><td>AIS Statement</td><td><code>ais</code></td><td>"annual information statement", "sft-"</td></tr>
+    <tr><td>GSTR-2B</td><td><code>gstr_2b</code></td><td>"igst", "cgst", "sgst", "gstin of supplier"</td></tr>
+    <tr><td>ITR / Tax Return</td><td><code>itr</code></td><td>"income tax return", "assessment year"</td></tr>
+    <tr><td>Tally Ledger</td><td><code>ledger</code></td><td>"debit", "credit", "dr", "cr", "tally"</td></tr>
+    <tr><td>Bank Statement</td><td><code>bank_statement</code></td><td>"ifsc", "withdrawal", "closing balance"</td></tr>
+    <tr><td>Bill / Invoice</td><td><code>invoice</code></td><td>"tax invoice", "taxable value", "grand total"</td></tr>
+    <tr><td>Other</td><td><code>other</code></td><td>fallback (general field extraction)</td></tr>
+  </table>
 </div>
 
 <!-- WORKFLOW DIAGRAM -->
 <h2>Workflow Diagram</h2>
 <div class="flow">
-<svg viewBox="0 0 900 620" width="100%" style="max-width:900px;display:block;margin:0 auto">
+<svg viewBox="0 0 920 680" width="100%" style="max-width:920px;display:block;margin:0 auto">
   <defs>
     <marker id="arr" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
       <polygon points="0 0,8 3,0 6" fill="#388bfd"/>
@@ -156,165 +204,177 @@
   </defs>
 
   <!-- UI Row -->
-  <rect x="10" y="10" width="880" height="80" rx="8" fill="#161b22" stroke="#30363d"/>
-  <text x="450" y="34" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600" letter-spacing="1">USER INTERFACE (Electron + React)</text>
-  <rect x="30" y="44" width="120" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
-  <text x="90" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Upload Files</text>
-  <rect x="170" y="44" width="120" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
-  <text x="230" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Extracted Data</text>
-  <rect x="310" y="44" width="120" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
-  <text x="370" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Clear White Doc</text>
-  <rect x="450" y="44" width="140" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
-  <text x="520" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Match &amp; Reconcile</text>
-  <rect x="610" y="44" width="140" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
-  <text x="680" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">1000-Page Search</text>
-  <rect x="770" y="44" width="100" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
-  <text x="820" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Source Viewer</text>
+  <rect x="10" y="10" width="900" height="80" rx="8" fill="#161b22" stroke="#30363d"/>
+  <text x="460" y="34" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600" letter-spacing="1">USER INTERFACE (Electron + React)</text>
+  <rect x="28" y="44" width="110" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
+  <text x="83" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Upload Files</text>
+  <rect x="150" y="44" width="120" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
+  <text x="210" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Extracted Data</text>
+  <rect x="284" y="44" width="120" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
+  <text x="344" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Clear White Doc</text>
+  <rect x="418" y="44" width="140" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
+  <text x="488" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">Match &amp; Reconcile</text>
+  <rect x="572" y="44" width="140" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
+  <text x="642" y="66" text-anchor="middle" fill="#79c0ff" font-size="11" font-weight="600">1000-Page Search</text>
+  <rect x="726" y="44" width="168" height="36" rx="6" fill="#0c2d6b" stroke="#1f6feb"/>
+  <text x="810" y="58" text-anchor="middle" fill="#79c0ff" font-size="10" font-weight="600">Source Viewer</text>
+  <text x="810" y="72" text-anchor="middle" fill="#8b949e" font-size="9">drag-pan · zoom · scroll</text>
 
-  <line x1="450" y1="90" x2="450" y2="118" stroke="#388bfd" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="460" y1="90" x2="460" y2="118" stroke="#388bfd" stroke-width="1.5" marker-end="url(#arr)"/>
 
   <!-- Security -->
-  <rect x="280" y="118" width="340" height="40" rx="6" fill="#2d1f03" stroke="#9e6a03"/>
-  <text x="450" y="133" text-anchor="middle" fill="#e3b341" font-size="11" font-weight="600">🔒 Security Validation</text>
-  <text x="450" y="150" text-anchor="middle" fill="#8b949e" font-size="10">Magic bytes · ZIP bomb · PDF JavaScript scan · Blocked extensions</text>
+  <rect x="280" y="118" width="360" height="40" rx="6" fill="#2d1f03" stroke="#9e6a03"/>
+  <text x="460" y="133" text-anchor="middle" fill="#e3b341" font-size="11" font-weight="600">🔒 Security Validation</text>
+  <text x="460" y="150" text-anchor="middle" fill="#8b949e" font-size="10">Magic bytes · ZIP bomb ratio · PDF JavaScript scan · Blocked extensions</text>
 
-  <line x1="450" y1="158" x2="450" y2="186" stroke="#388bfd" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="460" y1="158" x2="460" y2="186" stroke="#388bfd" stroke-width="1.5" marker-end="url(#arr)"/>
 
   <!-- FastAPI -->
-  <rect x="310" y="186" width="280" height="38" rx="6" fill="#0d3321" stroke="#238636"/>
-  <text x="450" y="203" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">FastAPI Backend (Python)</text>
-  <text x="450" y="218" text-anchor="middle" fill="#8b949e" font-size="10">REST endpoints · ThreadPoolExecutor · SQLite DB</text>
+  <rect x="310" y="186" width="300" height="38" rx="6" fill="#0d3321" stroke="#238636"/>
+  <text x="460" y="203" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">FastAPI Backend (Python)</text>
+  <text x="460" y="218" text-anchor="middle" fill="#8b949e" font-size="10">REST endpoints · ThreadPoolExecutor · SQLite DB</text>
 
-  <line x1="450" y1="224" x2="450" y2="252" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="460" y1="224" x2="460" y2="252" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+  <!-- Auto Orientation -->
+  <rect x="300" y="252" width="320" height="36" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="460" y="267" text-anchor="middle" fill="#c9d1d9" font-size="10" font-weight="600">Auto Orientation Detection</text>
+  <text x="460" y="281" text-anchor="middle" fill="#8b949e" font-size="10">Score 0° / 90° / 180° / 270° → rotate if needed</text>
+
+  <line x1="460" y1="288" x2="460" y2="316" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
 
   <!-- Image Enhancement -->
-  <rect x="10" y="252" width="210" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="115" y="270" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">IMAGE ENHANCEMENT</text>
-  <text x="115" y="287" text-anchor="middle" fill="#c9d1d9" font-size="10">↑ Upscale to 2600px</text>
-  <text x="115" y="301" text-anchor="middle" fill="#c9d1d9" font-size="10">Blue ink isolation · CLAHE</text>
-  <text x="115" y="315" text-anchor="middle" fill="#c9d1d9" font-size="10">Deskew · Unsharp · Padding</text>
-  <text x="115" y="329" text-anchor="middle" fill="#c9d1d9" font-size="10">Ruled-line removal</text>
+  <rect x="10" y="316" width="210" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="115" y="334" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">IMAGE ENHANCEMENT</text>
+  <text x="115" y="350" text-anchor="middle" fill="#c9d1d9" font-size="10">↑ Upscale to 2600px</text>
+  <text x="115" y="364" text-anchor="middle" fill="#c9d1d9" font-size="10">Blue ink isolation · CLAHE</text>
+  <text x="115" y="378" text-anchor="middle" fill="#c9d1d9" font-size="10">Deskew · Unsharp · Padding</text>
+  <text x="115" y="390" text-anchor="middle" fill="#c9d1d9" font-size="10">Ruled-line removal · Binarize</text>
 
   <!-- OCR Engine -->
-  <rect x="250" y="252" width="400" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="450" y="270" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">4-TIER HYBRID OCR ENGINE</text>
-  <rect x="262" y="278" width="82" height="44" rx="4" fill="#0d3321" stroke="#238636"/>
-  <text x="303" y="295" text-anchor="middle" fill="#3fb950" font-size="9" font-weight="600">Tier 1</text>
-  <text x="303" y="308" text-anchor="middle" fill="#c9d1d9" font-size="9">PyMuPDF</text>
-  <text x="303" y="319" text-anchor="middle" fill="#8b949e" font-size="9">Digital PDF</text>
-  <rect x="354" y="278" width="82" height="44" rx="4" fill="#1e1030" stroke="#6e40c9"/>
-  <text x="395" y="295" text-anchor="middle" fill="#bc8cff" font-size="9" font-weight="600">Tier 2</text>
-  <text x="395" y="308" text-anchor="middle" fill="#c9d1d9" font-size="9">Apple Vision</text>
-  <text x="395" y="319" text-anchor="middle" fill="#8b949e" font-size="9">Swift/VisionKit</text>
-  <rect x="446" y="278" width="82" height="44" rx="4" fill="#2d1f03" stroke="#9e6a03"/>
-  <text x="487" y="295" text-anchor="middle" fill="#e3b341" font-size="9" font-weight="600">Tier 3</text>
-  <text x="487" y="308" text-anchor="middle" fill="#c9d1d9" font-size="9">mlx-vlm</text>
-  <text x="487" y="319" text-anchor="middle" fill="#8b949e" font-size="9">Local AI</text>
-  <rect x="538" y="278" width="100" height="44" rx="4" fill="#2d0f0f" stroke="#da3633"/>
-  <text x="588" y="295" text-anchor="middle" fill="#f85149" font-size="9" font-weight="600">Tier 4 (Cloud)</text>
-  <text x="588" y="308" text-anchor="middle" fill="#c9d1d9" font-size="9">Gemini / GPT-4o</text>
-  <text x="588" y="319" text-anchor="middle" fill="#8b949e" font-size="9">API key needed</text>
+  <rect x="240" y="316" width="440" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="460" y="334" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">4-TIER HYBRID OCR ENGINE (Cross-Platform)</text>
+  <rect x="252" y="342" width="82" height="44" rx="4" fill="#0d3321" stroke="#238636"/>
+  <text x="293" y="358" text-anchor="middle" fill="#3fb950" font-size="9" font-weight="600">Tier 1</text>
+  <text x="293" y="371" text-anchor="middle" fill="#c9d1d9" font-size="9">PyMuPDF</text>
+  <text x="293" y="382" text-anchor="middle" fill="#8b949e" font-size="9">Digital PDF</text>
+  <rect x="344" y="342" width="104" height="44" rx="4" fill="#1e1030" stroke="#6e40c9"/>
+  <text x="396" y="355" text-anchor="middle" fill="#bc8cff" font-size="9" font-weight="600">Tier 2 (auto-pick)</text>
+  <text x="396" y="367" text-anchor="middle" fill="#c9d1d9" font-size="9">Vision / Paddle</text>
+  <text x="396" y="378" text-anchor="middle" fill="#8b949e" font-size="9">/ EasyOCR</text>
+  <text x="396" y="385" text-anchor="middle" fill="#8b949e" font-size="8">cross-platform</text>
+  <rect x="458" y="342" width="82" height="44" rx="4" fill="#2d1f03" stroke="#9e6a03"/>
+  <text x="499" y="358" text-anchor="middle" fill="#e3b341" font-size="9" font-weight="600">Tier 3A</text>
+  <text x="499" y="371" text-anchor="middle" fill="#c9d1d9" font-size="9">mlx-vlm</text>
+  <text x="499" y="382" text-anchor="middle" fill="#8b949e" font-size="9">Local AI (M-chip)</text>
+  <rect x="550" y="342" width="118" height="44" rx="4" fill="#2d0f0f" stroke="#da3633"/>
+  <text x="609" y="358" text-anchor="middle" fill="#f85149" font-size="9" font-weight="600">Tier 3B (Cloud)</text>
+  <text x="609" y="371" text-anchor="middle" fill="#c9d1d9" font-size="9">Gemini / GPT-4o</text>
+  <text x="609" y="382" text-anchor="middle" fill="#8b949e" font-size="9">API key needed</text>
 
-  <line x1="220" y1="292" x2="250" y2="292" stroke="#388bfd" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="235" y="288" text-anchor="middle" fill="#8b949e" font-size="9">2×2</text>
-  <text x="235" y="299" text-anchor="middle" fill="#8b949e" font-size="9">passes</text>
+  <line x1="220" y1="356" x2="240" y2="356" stroke="#388bfd" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="225" y="352" text-anchor="middle" fill="#8b949e" font-size="9">2×2</text>
+  <text x="225" y="362" text-anchor="middle" fill="#8b949e" font-size="9">passes</text>
 
-  <line x1="450" y1="332" x2="450" y2="360" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="460" y1="396" x2="460" y2="424" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
 
   <!-- Word Merge -->
-  <rect x="300" y="360" width="300" height="38" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="450" y="378" text-anchor="middle" fill="#c9d1d9" font-size="11" font-weight="600">Word-Level Result Merge</text>
-  <text x="450" y="393" text-anchor="middle" fill="#8b949e" font-size="10">Best lines from all passes · Y-overlap dedup · Re-sort top→bottom</text>
+  <rect x="280" y="424" width="360" height="38" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="460" y="442" text-anchor="middle" fill="#c9d1d9" font-size="11" font-weight="600">Word-Level Result Merge</text>
+  <text x="460" y="456" text-anchor="middle" fill="#8b949e" font-size="10">Best anchor lines · upgrade by confidence · insert missed lines · re-sort Y</text>
 
-  <line x1="450" y1="398" x2="450" y2="426" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="460" y1="462" x2="460" y2="490" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
 
   <!-- 3 bottom boxes -->
-  <rect x="10" y="426" width="260" height="70" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="140" y="444" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">TAX ENTITY EXTRACTION</text>
-  <text x="140" y="460" text-anchor="middle" fill="#c9d1d9" font-size="10">GSTIN · PAN · TAN · Amounts</text>
-  <text x="140" y="474" text-anchor="middle" fill="#c9d1d9" font-size="10">Dates · Party Names · Ref Nos</text>
-  <text x="140" y="488" text-anchor="middle" fill="#8b949e" font-size="10">classify_document() · extract_entities()</text>
+  <rect x="10" y="490" width="260" height="70" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="140" y="508" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">TAX ENTITY EXTRACTION</text>
+  <text x="140" y="524" text-anchor="middle" fill="#c9d1d9" font-size="10">GSTIN · PAN · TAN · Amounts</text>
+  <text x="140" y="538" text-anchor="middle" fill="#c9d1d9" font-size="10">Dates · Party Names · TDS Section</text>
+  <text x="140" y="552" text-anchor="middle" fill="#8b949e" font-size="10">OCR confusion fix · classify_document()</text>
 
-  <rect x="290" y="426" width="320" height="70" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="450" y="444" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">SQLITE DATABASE</text>
-  <text x="450" y="460" text-anchor="middle" fill="#c9d1d9" font-size="10">documents · pages · entities · words</text>
-  <text x="450" y="474" text-anchor="middle" fill="#c9d1d9" font-size="10">bboxes · confidence scores · raw text</text>
-  <text x="450" y="488" text-anchor="middle" fill="#8b949e" font-size="10">file hash · metadata · cache paths</text>
+  <rect x="290" y="490" width="320" height="70" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="450" y="508" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">SQLITE DATABASE</text>
+  <text x="450" y="524" text-anchor="middle" fill="#c9d1d9" font-size="10">documents · pages · entities · words</text>
+  <text x="450" y="538" text-anchor="middle" fill="#c9d1d9" font-size="10">bboxes · confidence scores · raw text</text>
+  <text x="450" y="552" text-anchor="middle" fill="#8b949e" font-size="10">file hash · engine_used · cache paths</text>
 
-  <rect x="630" y="426" width="260" height="70" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="760" y="444" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">MATCHER / RECONCILER</text>
-  <text x="760" y="460" text-anchor="middle" fill="#c9d1d9" font-size="10">Fuzzy amount matching</text>
-  <text x="760" y="474" text-anchor="middle" fill="#c9d1d9" font-size="10">GSTIN / PAN cross-match</text>
-  <text x="760" y="488" text-anchor="middle" fill="#8b949e" font-size="10">Mismatch % · Diff highlighting</text>
+  <rect x="630" y="490" width="280" height="70" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="770" y="508" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600" letter-spacing=".5">MATCHER / RECONCILER</text>
+  <text x="770" y="524" text-anchor="middle" fill="#c9d1d9" font-size="10">Fuzzy amount matching</text>
+  <text x="770" y="538" text-anchor="middle" fill="#c9d1d9" font-size="10">GSTIN / PAN cross-match</text>
+  <text x="770" y="552" text-anchor="middle" fill="#8b949e" font-size="10">Mismatch % · Diff highlighting</text>
 
-  <line x1="140" y1="398" x2="140" y2="426" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
-  <line x1="140" y1="398" x2="450" y2="398" stroke="#3fb950" stroke-width="1.5"/>
-  <line x1="760" y1="398" x2="760" y2="426" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
-  <line x1="450" y1="398" x2="760" y2="398" stroke="#3fb950" stroke-width="1.5"/>
-  <line x1="450" y1="398" x2="450" y2="426" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="140" y1="462" x2="140" y2="490" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="140" y1="462" x2="460" y2="462" stroke="#3fb950" stroke-width="1.5"/>
+  <line x1="770" y1="462" x2="770" y2="490" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="460" y1="462" x2="770" y2="462" stroke="#3fb950" stroke-width="1.5"/>
+  <line x1="460" y1="462" x2="450" y2="490" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr2)"/>
 
-  <line x1="450" y1="496" x2="450" y2="524" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <line x1="460" y1="560" x2="460" y2="588" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
 
   <!-- Output row -->
-  <rect x="10" y="524" width="186" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="103" y="542" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">JSON EXPORT</text>
-  <text x="103" y="558" text-anchor="middle" fill="#c9d1d9" font-size="10">export_metadata</text>
-  <text x="103" y="572" text-anchor="middle" fill="#c9d1d9" font-size="10">source_document info</text>
-  <text x="103" y="586" text-anchor="middle" fill="#c9d1d9" font-size="10">extracted_text + bboxes</text>
-  <text x="103" y="598" text-anchor="middle" fill="#8b949e" font-size="10">+ TXT + White PDF</text>
+  <rect x="10" y="588" width="186" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="103" y="606" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">JSON / TXT / PDF EXPORT</text>
+  <text x="103" y="622" text-anchor="middle" fill="#c9d1d9" font-size="10">export_metadata</text>
+  <text x="103" y="636" text-anchor="middle" fill="#c9d1d9" font-size="10">source_document info</text>
+  <text x="103" y="650" text-anchor="middle" fill="#c9d1d9" font-size="10">extracted_text + bboxes</text>
+  <text x="103" y="662" text-anchor="middle" fill="#8b949e" font-size="10">White PDF clean export</text>
 
-  <rect x="216" y="524" width="186" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="309" y="542" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">CLEAR WHITE DOC</text>
-  <text x="309" y="558" text-anchor="middle" fill="#c9d1d9" font-size="10">Clean white background</text>
-  <text x="309" y="572" text-anchor="middle" fill="#c9d1d9" font-size="10">Text overlay with layout</text>
-  <text x="309" y="586" text-anchor="middle" fill="#c9d1d9" font-size="10">Filter / search lines</text>
-  <text x="309" y="598" text-anchor="middle" fill="#8b949e" font-size="10">Copy text</text>
+  <rect x="216" y="588" width="186" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="309" y="606" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">CLEAR WHITE DOC</text>
+  <text x="309" y="622" text-anchor="middle" fill="#c9d1d9" font-size="10">Clean white background</text>
+  <text x="309" y="636" text-anchor="middle" fill="#c9d1d9" font-size="10">Text overlay with layout</text>
+  <text x="309" y="650" text-anchor="middle" fill="#c9d1d9" font-size="10">Editable · filterable · copyable</text>
+  <text x="309" y="662" text-anchor="middle" fill="#8b949e" font-size="10">Jump to source word</text>
 
-  <rect x="422" y="524" width="186" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="515" y="542" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">SOURCE VIEWER</text>
-  <text x="515" y="558" text-anchor="middle" fill="#c9d1d9" font-size="10">Original page image</text>
-  <text x="515" y="572" text-anchor="middle" fill="#c9d1d9" font-size="10">OCR bbox overlays</text>
-  <text x="515" y="586" text-anchor="middle" fill="#c9d1d9" font-size="10">Click-to-entity highlight</text>
-  <text x="515" y="598" text-anchor="middle" fill="#8b949e" font-size="10">Scroll all pages</text>
+  <rect x="422" y="588" width="186" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="515" y="606" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">SOURCE VIEWER</text>
+  <text x="515" y="622" text-anchor="middle" fill="#c9d1d9" font-size="10">Original page image</text>
+  <text x="515" y="636" text-anchor="middle" fill="#c9d1d9" font-size="10">OCR bbox overlays</text>
+  <text x="515" y="650" text-anchor="middle" fill="#c9d1d9" font-size="10">Drag-to-pan · zoom · scroll</text>
+  <text x="515" y="662" text-anchor="middle" fill="#8b949e" font-size="10">Click word ↔ entity highlight</text>
 
-  <rect x="628" y="524" width="260" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="758" y="542" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">MATCH &amp; RECONCILE</text>
-  <text x="758" y="558" text-anchor="middle" fill="#c9d1d9" font-size="10">Select 2 docs → Run match</text>
-  <text x="758" y="572" text-anchor="middle" fill="#c9d1d9" font-size="10">Row-level match / mismatch</text>
-  <text x="758" y="586" text-anchor="middle" fill="#c9d1d9" font-size="10">Click row → jump to source</text>
-  <text x="758" y="598" text-anchor="middle" fill="#8b949e" font-size="10">Export reconciliation CSV</text>
+  <rect x="628" y="588" width="282" height="80" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="769" y="606" text-anchor="middle" fill="#8b949e" font-size="10" font-weight="600">MATCH &amp; RECONCILE</text>
+  <text x="769" y="622" text-anchor="middle" fill="#c9d1d9" font-size="10">Select 2 docs → Run match</text>
+  <text x="769" y="636" text-anchor="middle" fill="#c9d1d9" font-size="10">Row-level match / mismatch</text>
+  <text x="769" y="650" text-anchor="middle" fill="#c9d1d9" font-size="10">Click row → jump to source</text>
+  <text x="769" y="662" text-anchor="middle" fill="#8b949e" font-size="10">Export reconciliation CSV</text>
 
-  <line x1="103" y1="496" x2="103" y2="524" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
-  <line x1="103" y1="496" x2="450" y2="496" stroke="#bc8cff" stroke-width="1.5"/>
-  <line x1="309" y1="496" x2="309" y2="524" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
-  <line x1="515" y1="496" x2="515" y2="524" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
-  <line x1="758" y1="496" x2="758" y2="524" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
-  <line x1="450" y1="496" x2="758" y2="496" stroke="#bc8cff" stroke-width="1.5"/>
+  <line x1="103" y1="560" x2="103" y2="588" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <line x1="103" y1="560" x2="460" y2="560" stroke="#bc8cff" stroke-width="1.5"/>
+  <line x1="309" y1="560" x2="309" y2="588" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <line x1="515" y1="560" x2="515" y2="588" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <line x1="769" y1="560" x2="769" y2="588" stroke="#bc8cff" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <line x1="460" y1="560" x2="769" y2="560" stroke="#bc8cff" stroke-width="1.5"/>
 </svg>
 </div>
 
 <!-- PROS / CONS -->
-<h2>Advantages & Disadvantages</h2>
+<h2>Advantages &amp; Disadvantages</h2>
 <div class="pros-cons">
   <div class="card">
     <h3>✅ Advantages</h3>
     <ul>
+      <li><strong>Cross-platform</strong> — macOS, Windows, Linux via PaddleOCR / EasyOCR fallback</li>
       <li>100% offline — no data leaves your machine (Tiers 1–3)</li>
-      <li>Works on handwritten, blurry, scanned & digital PDFs</li>
+      <li>Works on handwritten, blurry, scanned &amp; digital PDFs</li>
+      <li>Auto-detects and corrects sideways/upside-down pages</li>
       <li>Multi-pass OCR with auto-merge for maximum accuracy</li>
-      <li>Bidirectional click-to-source navigation</li>
+      <li>Bidirectional click-to-source navigation (both directions)</li>
       <li>Security-validated uploads — no malware execution risk</li>
-      <li>Structured tax entity extraction out of the box</li>
-      <li>No subscription — runs on local Apple Silicon hardware</li>
+      <li>Structured tax entity extraction with OCR confusion correction</li>
+      <li>No subscription — runs on local hardware</li>
       <li>Fuzzy reconciliation across multiple documents</li>
     </ul>
   </div>
   <div class="card">
     <h3>⚠️ Disadvantages</h3>
     <ul>
-      <li>macOS only — Apple Vision & mlx-vlm are Apple Silicon exclusive</li>
-      <li>mlx-vlm needs RAM & first-load time</li>
-      <li>Cloud AI (Tier 4) requires API key + internet</li>
+      <li>mlx-vlm local VLM (Tier 3A) is Apple Silicon only</li>
+      <li>Cloud AI (Tier 3B) requires API key + internet</li>
+      <li>EasyOCR fallback (~82%) less precise than Swift Vision</li>
+      <li>PaddleOCR requires Python ≤3.12 (not 3.13+)</li>
       <li>Complex handwriting still benefits from human review</li>
       <li>No multi-user / cloud sync — single-device SQLite only</li>
       <li>Large ZIP archives slow to ingest (sequential pages)</li>
@@ -328,23 +388,27 @@
   <div class="card">
     <h3>Backend</h3>
     <ul>
-      <li><code>main.py</code> — FastAPI routes, security, export</li>
-      <li><code>ocr_engine.py</code> — 4-tier hybrid OCR, multi-variant</li>
+      <li><code>main.py</code> — FastAPI routes, security, export, rotate endpoint</li>
+      <li><code>ocr_engine.py</code> — 4-tier OCR, engine auto-select, orientation, word merge</li>
       <li><code>image_enhance.py</code> — CV preprocessing pipeline</li>
-      <li><code>tax_parser.py</code> — entity extraction & classification</li>
+      <li><code>tax_parser.py</code> — entity extraction, OCR fix, classification</li>
       <li><code>matcher.py</code> — fuzzy reconciliation logic</li>
-      <li><code>db.py</code> — SQLite schema & queries</li>
-      <li><code>vision_ocr.swift</code> — Apple Vision subprocess</li>
+      <li><code>db.py</code> — SQLite schema &amp; queries</li>
+      <li><code>local_vlm.py</code> — mlx-vlm integration (Apple Silicon)</li>
+      <li><code>bin/vision_ocr</code> — compiled Swift VisionKit subprocess (macOS)</li>
     </ul>
   </div>
   <div class="card">
     <h3>Frontend</h3>
     <ul>
       <li><code>App.jsx</code> — root state, tab routing, bidirectional nav</li>
-      <li><code>SourceViewer.jsx</code> — right panel, all-page scroll</li>
-      <li><code>CleanSheetView.jsx</code> — white doc + JSON/TXT export</li>
+      <li><code>SourceViewer.jsx</code> — right panel, drag-to-pan, zoom, all-page scroll</li>
+      <li><code>CleanSheetView.jsx</code> — white doc + JSON/TXT/PDF export</li>
+      <li><code>EntityTable.jsx</code> — extracted data table with click-to-source</li>
+      <li><code>ReconcileView.jsx</code> — match &amp; reconcile UI</li>
+      <li><code>SearchView.jsx</code> — 1000-page full-text search</li>
+      <li><code>SettingsModal.jsx</code> — engine settings (VLM, Cloud AI, thresholds)</li>
       <li><code>electron/main.cjs</code> — Electron process, port mgmt</li>
-      <li><code>styles.css</code> — full design system, dark theme</li>
     </ul>
   </div>
 </div>

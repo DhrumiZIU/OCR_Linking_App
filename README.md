@@ -1,5 +1,5 @@
 # OCR
-**Offline Hybrid OCR · Tax Compliance · Click-to-Source Document Reconciliation · Desktop App**
+**Cross-Platform Offline Hybrid OCR · Tax Compliance · Click-to-Source Document Reconciliation · Desktop App**
 
 ---
 
@@ -12,10 +12,12 @@
 | Icons | Lucide React |
 | Backend API | Python 3 · FastAPI · Uvicorn |
 | Database | SQLite (local, single-device) |
-| Image processing | OpenCV · Pillow · NumPy |
+| Image processing | OpenCV · NumPy |
 | Digital PDF extraction | PyMuPDF (fitz) |
-| Scan / handwriting OCR | Apple VisionKit (Swift binary `vision_ocr`) |
-| Local AI OCR | mlx-vlm (Apple Silicon, no API key) |
+| OCR — macOS (best) | Apple VisionKit (Swift binary `vision_ocr`, ~99% accuracy) |
+| OCR — cross-platform A | PaddleOCR (Windows/Linux/Mac, Python ≤3.12, ~97% accuracy) |
+| OCR — cross-platform B | EasyOCR (all OS, Python 3.15+, ~82% accuracy) |
+| Local AI OCR | mlx-vlm (Apple Silicon only, no API key) |
 | Cloud AI OCR | Gemini / GPT-4o (optional, requires API key) |
 
 ---
@@ -23,28 +25,51 @@
 ## Features
 
 ### Document Ingestion
-- Upload PDF, PNG, JPG, TIFF, BMP, WebP, ZIP archives
+- Upload PDF, PNG, JPG, TIFF, BMP, WebP, HEIC, ZIP archives
 - Drag & drop or Browse Local Files
-- Auto document-type detection (Invoice, Form 26AS, Ledger, etc.)
+- Auto document-type detection (Invoice, Form 26AS, AIS, GSTR-2B, Ledger, Bank Statement, ITR)
 - Security validation: magic bytes, ZIP bomb detection, PDF JavaScript scan, blocked extensions
+- ZIP batch ingestion — extracts and processes all supported files inside
 
 ### OCR & Extraction
 - 4-tier hybrid OCR pipeline — auto-selects best tier per page
-- Multi-variant passes: 2 image enhancement variants × 2 language-correction settings = 4 passes per page
-- Word-level merge of all passes — picks best lines, inserts missing lines
-- Confidence scoring & blur detection per page
+- **Cross-platform OCR engine auto-selection**: Swift Vision (Mac) → PaddleOCR → EasyOCR
+- Multi-variant passes: 2 image enhancement variants × 2 language-correction settings = up to 4 passes per page
+- Word-level merge of all passes — upgrades lines, inserts missed lines
+- **Auto page orientation correction** — detects and fixes 90°/180°/270° rotation before OCR
+- Manual page rotation endpoint (`POST /rotate`) with fresh OCR re-scan
+- Confidence scoring, blur detection, skew measurement per page
+- Per-page re-OCR with selectable engine (auto / vision_enhanced / local_vlm / cloud_ai)
 
 ### Tax Intelligence
-- Structured entity extraction: GSTIN, PAN, TAN, amounts, dates, party names, ref numbers
+- Structured entity extraction: GSTIN, PAN, TAN, amounts, dates, party names, ref numbers, TDS sections
+- OCR confusion correction for PAN/GSTIN (O↔0, I↔1, etc.)
+- Document classification via keyword hints (Form 26AS, AIS, GSTR-2B, ITR, Ledger, Bank Statement, Invoice)
 - Match & Reconcile across two documents with fuzzy matching
 - Mismatch detection with amount-diff highlighting
-- 1000-Page full-text search
+- 1000-Page full-text search with per-page results
 
 ### Navigation & Export
 - Bidirectional click-to-source: entity row ↔ source document word
-- Source viewer scrollable across all pages (no prev/next buttons)
-- Clear White Doc view with clean text overlay
-- Export: JSON (with full metadata), TXT, White PDF, Reconciliation CSV
+- Reverse navigation: click OCR word/line in Source Viewer → highlight matching entity row or sheet line
+- Drag-to-pan and horizontal scroll when zoomed in Source Viewer
+- Clear White Doc view — clean text overlay, editable, filterable
+- Export: JSON (with full metadata + per-line bboxes), TXT, White PDF, Reconciliation CSV
+- Demo sample pack (Form 26AS, Tally Ledger, blurry handwritten bill)
+
+---
+
+## OCR Engine Auto-Selection
+
+`create_ocr_client()` picks the best available engine at startup:
+
+| Priority | Engine | Platform | Accuracy | Requirement |
+|---|---|---|---|---|
+| 1 | Apple VisionKit (Swift binary) | macOS only | ~99% | `bin/vision_ocr` present |
+| 2 | PaddleOCR | Windows / Linux / Mac | ~97% | Python ≤3.12 + `paddlepaddle` |
+| 3 | EasyOCR | All OS (incl. Python 3.15) | ~82% | `easyocr` package |
+
+All three share the same `recognize()` interface so the rest of the pipeline is engine-agnostic.
 
 ---
 
@@ -54,31 +79,37 @@
 Upload
   │
   ▼
-Security Validation (magic bytes, ZIP bomb, PDF JS scan)
+Security Validation (magic bytes, ZIP bomb, PDF JS scan, blocked extensions)
   │
   ▼
-Tier 1 — PyMuPDF          → Digital text extraction (confidence ~99%)
-  │  if low confidence
+Tier 1 — PyMuPDF           → Digital text extraction (~99% confidence)
+  │  if low text quality
   ▼
-Image Enhancement          → Upscale 2600px · CLAHE · ink isolation
-  │                           deskew · unsharp mask · ruled-line removal
+Auto Orientation Detection  → Score 0°/90°/180°/270°; apply best rotation
+  │
   ▼
-Tier 2 — Apple Vision OCR → 2 variants × 2 language correction = 4 passes
-  │  if still low / blurry
+Image Enhancement           → Upscale 2600px · CLAHE · ink isolation
+  │                            deskew · unsharp mask · ruled-line removal
+  │                            Variant 1: blur/contrast enhance
+  │                            Variant 2: binarized handwriting pipeline
   ▼
-Tier 3 — mlx-vlm          → Local LLM for hard handwriting (no API key)
+Tier 2 — Local Vision OCR   → Swift Vision (Mac) OR PaddleOCR OR EasyOCR
+  │  2 variants × 2 lang-correction = up to 4 passes
+  │  if still low / blurry / handwritten
+  ▼
+Tier 3A — mlx-vlm           → Local VLM (Apple Silicon, Qwen3-VL-2B, no API key)
   │  if API key set
   ▼
-Tier 4 — Gemini / GPT-4o  → Cloud AI fallback
-
-  ▼
-Word-Level Result Merge    → Best lines from all passes · dedup · re-sort
+Tier 3B — Gemini / GPT-4o   → Cloud AI fallback (optional)
   │
   ▼
-Tax Entity Extraction      → GSTIN · PAN · TAN · Amounts · Dates
+Word-Level Result Merge     → Best structural anchor · upgrade lines · insert missed lines
   │
   ▼
-SQLite Database            → pages · entities · bboxes · confidence
+Tax Entity Extraction       → GSTIN · PAN · TAN · Amounts · Dates · Party Names
+  │
+  ▼
+SQLite Database             → pages · entities · bboxes · confidence · cache paths
 ```
 
 ---
@@ -92,7 +123,7 @@ SQLite Database            → pages · entities · bboxes · confidence
 5. LAB colorspace shadow normalisation
 6. CLAHE contrast enhancement (clip 3.5)
 7. Unsharp masking (2.8× strength)
-8. Binarized blend
+8. Binarized blend (Variant 2: full binarization for handwriting)
 9. Edge padding (prevents corner clipping after deskew)
 10. Deskew with canvas expansion (no content clipping)
 
@@ -103,15 +134,15 @@ SQLite Database            → pages · entities · bboxes · confidence
 ```
 OCR2/
 ├── backend/
-│   ├── main.py              FastAPI routes, security validation, export
-│   ├── ocr_engine.py        4-tier hybrid OCR, multi-variant passes, word merge
+│   ├── main.py              FastAPI routes, security validation, export, rotate endpoint
+│   ├── ocr_engine.py        4-tier OCR, cross-platform engine auto-select, word merge
 │   ├── image_enhance.py     CV preprocessing pipeline
 │   ├── tax_parser.py        Entity extraction & document classification
 │   ├── matcher.py           Fuzzy reconciliation logic
 │   ├── db.py                SQLite schema & queries
-│   ├── local_vlm.py         mlx-vlm integration
+│   ├── local_vlm.py         mlx-vlm integration (Apple Silicon)
 │   ├── sample_generator.py  Sample tax pack generator
-│   └── vision_ocr.swift     Apple VisionKit subprocess (compiled → bin/vision_ocr)
+│   └── bin/vision_ocr       Apple VisionKit compiled Swift subprocess (macOS only)
 ├── desktop/
 │   ├── electron/main.cjs    Electron process, backend subprocess, port management
 │   ├── src/
@@ -119,11 +150,12 @@ OCR2/
 │   │   ├── api.js            All fetch calls to FastAPI
 │   │   ├── styles.css        Full design system, dark theme
 │   │   └── components/
-│   │       ├── SourceViewer.jsx     Right panel — scrollable all-page source view
-│   │       ├── CleanSheetView.jsx   Clear White Doc + JSON/TXT export
-│   │       ├── EntitiesView.jsx     Extracted Data table
+│   │       ├── SourceViewer.jsx     Right panel — drag-to-pan, zoom, all-page scroll
+│   │       ├── CleanSheetView.jsx   Clear White Doc + JSON/TXT/PDF export
+│   │       ├── EntityTable.jsx      Extracted Data table
 │   │       ├── ReconcileView.jsx    Match & Reconcile
-│   │       └── SearchView.jsx       1000-Page Search
+│   │       ├── SearchView.jsx       1000-Page Search
+│   │       └── SettingsModal.jsx    Engine settings (VLM, Cloud AI, thresholds)
 └── data/
     ├── uploads/             Uploaded files
     ├── cache/               Enhanced images, OCR cache
@@ -144,22 +176,39 @@ node_modules/.bin/electron .          # launch app
 
 ---
 
+## Supported Document Types
+
+| Type | Key | Auto-detected by |
+|---|---|---|
+| Form 26AS | `form_26as` | "26as", "deductor", "bsr code" |
+| AIS Statement | `ais` | "annual information statement", "sft-" |
+| GSTR-2B | `gstr_2b` | "igst", "cgst", "sgst", "gstin of supplier" |
+| ITR / Tax Return | `itr` | "income tax return", "assessment year" |
+| Tally Ledger | `ledger` | "debit", "credit", "dr", "cr", "tally" |
+| Bank Statement | `bank_statement` | "ifsc", "withdrawal", "closing balance" |
+| Bill / Invoice | `invoice` | "tax invoice", "taxable value", "grand total" |
+| Other | `other` | fallback |
+
+---
+
 ## Advantages
 
+- **Cross-platform** — works on macOS, Windows, Linux (PaddleOCR / EasyOCR fallback)
 - 100% offline — no data leaves your machine (Tiers 1–3)
 - Works on handwritten, blurry, scanned, and digital PDFs
+- Auto-detects and corrects sideways/upside-down pages before OCR
 - Multi-pass OCR with auto-merge for maximum accuracy
-- Bidirectional click-to-source navigation
+- Bidirectional click-to-source + reverse (word → entity) navigation
 - Security-validated uploads — no malware execution risk
-- Structured tax entity extraction out of the box
-- No subscription — runs entirely on local Apple Silicon hardware
-- Fuzzy reconciliation across multiple documents
+- Structured tax entity extraction with OCR confusion correction
+- No subscription — runs entirely on local hardware
+- Fuzzy reconciliation across multiple documents with CSV export
 
 ## Disadvantages
 
-- macOS only — Apple Vision & mlx-vlm are Apple Silicon exclusive
-- mlx-vlm local model needs RAM & first-load time
-- Cloud AI (Tier 4) requires an API key + internet connection
+- mlx-vlm local VLM (Tier 3A) is Apple Silicon only
+- Cloud AI (Tier 3B) requires an API key + internet connection
+- EasyOCR fallback (~82% accuracy) less precise than Swift Vision on printed text
 - Complex handwriting still benefits from human review
 - No multi-user / cloud sync — single-device SQLite only
 - System `npm` broken — must use `node_modules/.bin/` directly
