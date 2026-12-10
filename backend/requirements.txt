@@ -1,25 +1,31 @@
-# Core backend
-fastapi>=0.111.0
-uvicorn[standard]>=0.29.0
-python-multipart>=0.0.9
-pydantic>=2.7.0
-httpx>=0.27.0
+# ── Core API ──────────────────────────────────────────────────────────────────
+fastapi==0.166.0
+uvicorn==0.56.0
+python-multipart==0.0.34
+pydantic==2.14.4
 
-# PDF processing
-pymupdf>=1.24.0
+# ── PDF & Image Processing ────────────────────────────────────────────────────
+pymupdf==1.28.2          # PyMuPDF — digital PDF text extraction (Tier 1)
+opencv-python==5.1.0.95  # image loading, rotation, enhancement
+numpy==2.3.5
+pillow==13.0.0
 
-# Image processing
-opencv-python>=4.9.0
-numpy>=1.26.0
-Pillow>=10.3.0
+# ── HTTP client (Cloud AI fallback — Gemini / OpenAI) ────────────────────────
+httpx==0.29.0
 
-# OCR — EasyOCR + PyTorch (cross-platform, all OS, Python 3.8-3.15)
-# Automatically uses GPU (MPS on Apple Silicon, CUDA on NVIDIA) or CPU
-easyocr>=1.7.2
-# torch and torchvision are installed automatically by easyocr
+# ── Fuzzy matching (reconciliation + VLM line alignment) ─────────────────────
+rapidfuzz==3.14.7
 
-# Text matching / fuzzy
-rapidfuzz>=3.9.0
+# ── OCR Tier 2 option A: EasyOCR (all OS, Python 3.13+) ─────────────────────
+# Works everywhere; lowest accuracy (~82%) but no Python version restriction.
+easyocr==1.7.2
 
-# Utilities
-aiofiles>=23.2.1
+# ── OCR Tier 2 option B: PaddleOCR (Windows / Linux / Mac, Python ≤3.12) ────
+# Higher accuracy (~97%). Comment out if using Python 3.13+.
+# paddleocr==3.8.0
+# paddlepaddle==3.0.0   # CPU-only; use paddlepaddle-gpu for CUDA
+
+# ── OCR Tier 3A: Local VLM — Apple Silicon only (optional) ───────────────────
+# Uncomment if running on Apple Silicon (M1/M2/M3/M4) and want offline LLM OCR.
+# mlx-vlm
+# huggingface_hub==2.6.0
