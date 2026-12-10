@@ -1,4 +1,4 @@
-# TaxLens OCR
+# OCR
 **Offline Hybrid OCR · Tax Compliance · Click-to-Source Document Reconciliation · Desktop App**
 
 ---
