@@ -265,6 +265,56 @@ export default function SourceViewer({
   // prevent scroll-to feedback loop
   const scrollingProgrammatically = useRef(false);
 
+  // drag-to-pan state
+  const dragState = useRef(null);
+
+  const handleMouseDown = useCallback((e) => {
+    if (e.button !== 0) return;
+    // Only activate pan when zoomed in enough that scrolling is possible
+    const wrap = scrollWrapRef.current;
+    if (!wrap) return;
+    if (zoomPct <= 100 && wrap.scrollWidth <= wrap.clientWidth && wrap.scrollHeight <= wrap.clientHeight) return;
+    dragState.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: wrap.scrollLeft,
+      scrollTop: wrap.scrollTop,
+      moved: false,
+    };
+    wrap.style.cursor = 'grabbing';
+    e.preventDefault();
+  }, []);
+
+  const handleMouseMove = useCallback((e) => {
+    if (!dragState.current) return;
+    const wrap = scrollWrapRef.current;
+    if (!wrap) return;
+    const dx = e.clientX - dragState.current.startX;
+    const dy = e.clientY - dragState.current.startY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragState.current.moved = true;
+    wrap.scrollLeft = dragState.current.scrollLeft - dx;
+    wrap.scrollTop = dragState.current.scrollTop - dy;
+  }, []);
+
+  const handleMouseUp = useCallback((e) => {
+    if (!dragState.current) return;
+    const wrap = scrollWrapRef.current;
+    if (wrap) wrap.style.cursor = '';
+    // Suppress the click event that follows if the user actually dragged
+    if (dragState.current.moved) {
+      const suppress = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      window.addEventListener('click', suppress, { capture: true, once: true });
+    }
+    dragState.current = null;
+  }, []);
+
+  const handleMouseLeave = useCallback(() => {
+    if (!dragState.current) return;
+    const wrap = scrollWrapRef.current;
+    if (wrap) wrap.style.cursor = '';
+    dragState.current = null;
+  }, []);
+
   const totalPages = doc?.total_pages || 1;
 
   // Load active page metadata for toolbar display
@@ -480,7 +530,16 @@ export default function SourceViewer({
       <div
         className="viewer-canvas-wrap"
         ref={scrollWrapRef}
-        style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: zoomPct > 100 ? 'flex-start' : 'center',
+          cursor: zoomPct > 100 ? 'grab' : 'default',
+        }}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseLeave}
       >
         {Array.from({ length: totalPages }, (_, i) => i + 1).map((pg) => (
           <PageLayer
