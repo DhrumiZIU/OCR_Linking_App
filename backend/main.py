@@ -25,7 +25,7 @@ from db import Database
 from image_enhance import load_upright_bgr, rotate_right_angle, save_bgr
 from local_vlm import LocalVlmOcr
 from matcher import reconcile_entities
-from ocr_engine import HybridOcrEngine, VisionOcrClient
+from ocr_engine import HybridOcrEngine, VisionOcrClient, EasyOcrClient, create_ocr_client
 from sample_generator import generate_sample_tax_pack
 from tax_parser import classify_document, extract_entities_from_page
 
@@ -40,7 +40,7 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 db = Database(DB_PATH)
-vision_client = VisionOcrClient(VISION_BIN)
+vision_client = create_ocr_client()  # PaddleOCR (all OS) or Swift Vision on Mac
 local_vlm = LocalVlmOcr(CACHE_DIR)
 ocr_engine = HybridOcrEngine(vision_client, CACHE_DIR, local_vlm=local_vlm)
 executor = ThreadPoolExecutor(max_workers=2)
@@ -314,7 +314,8 @@ def _enqueue_file(
 def health() -> Dict[str, Any]:
     return {
         "ok": True,
-        "vision_ocr": vision_client.available(),
+        "ocr_engine": type(vision_client).__name__,
+        "ocr_available": vision_client.available(),
         "local_vlm": local_vlm.available(),
         "db_path": str(DB_PATH),
         "version": "0.2.0",

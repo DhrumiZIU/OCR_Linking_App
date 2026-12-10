@@ -1,11 +1,13 @@
 import base64
 import json
+import platform
 import subprocess
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import cv2
+import numpy as np
 import pymupdf as fitz  # PyMuPDF
 import httpx
 from rapidfuzz import fuzz
@@ -21,6 +23,225 @@ from image_enhance import (
     save_bgr,
 )
 from local_vlm import LocalVlmOcr
+
+
+_EMPTY_RESULT: Dict[str, Any] = {
+    "ok": False,
+    "error": "OCR engine unavailable",
+    "width": 0,
+    "height": 0,
+    "meanConfidence": 0.0,
+    "lines": [],
+}
+
+
+class EasyOcrClient:
+    """
+    Cross-platform OCR client backed by EasyOCR + PyTorch.
+    Drop-in replacement for VisionOcrClient with the same public interface.
+    Thread-safe: uses a lock around each inference call.
+    Runs on Windows / macOS / Linux — CPU and GPU (MPS / CUDA) — no extra binary needed.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reader = None  # lazy-loaded on first recognize() call
+
+    def _get_reader(self):
+        if self._reader is not None:
+            return self._reader
+        try:
+            import easyocr  # type: ignore
+            # gpu=True auto-selects CUDA or MPS when available, else falls back to CPU
+            self._reader = easyocr.Reader(["en"], gpu=True, verbose=False)
+        except Exception as exc:
+            raise RuntimeError(f"EasyOCR unavailable: {exc}") from exc
+        return self._reader
+
+    def available(self) -> bool:
+        try:
+            import easyocr  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def recognize(
+        self,
+        image_path: Path,
+        *,
+        fast: bool = False,
+        language_correction: bool = True,
+    ) -> Dict[str, Any]:
+        if not self.available():
+            return {**_EMPTY_RESULT, "error": "EasyOCR not installed — run: pip install easyocr"}
+
+        try:
+            img = cv2.imread(str(image_path))
+            if img is None:
+                return {**_EMPTY_RESULT, "error": f"Cannot read image: {image_path}"}
+            h, w = img.shape[:2]
+
+            with self._lock:
+                reader = self._get_reader()
+                # detail=1 → returns (bbox, text, conf); paragraph=False → line-level boxes
+                raw = reader.readtext(str(image_path), detail=1, paragraph=False)
+
+            lines: List[Dict[str, Any]] = []
+            confidences: List[float] = []
+
+            for (pts, text, conf) in raw:
+                text = text.strip()
+                if not text:
+                    continue
+                # pts = [[x1,y1],[x2,y1],[x2,y2],[x1,y2]]
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                bx = max(0.0, min(xs) / w)
+                by = max(0.0, min(ys) / h)
+                bw = max(0.002, (max(xs) - min(xs)) / w)
+                bh = max(0.002, (max(ys) - min(ys)) / h)
+                bbox = {"x": round(bx, 5), "y": round(by, 5),
+                        "w": round(bw, 5), "h": round(bh, 5)}
+
+                tokens = text.split()
+                word_step = bw / max(1, len(tokens))
+                words = [
+                    {
+                        "text": tok,
+                        "bbox": {
+                            "x": round(bx + i * word_step, 5),
+                            "y": round(by, 5),
+                            "w": round(max(0.005, word_step * 0.9), 5),
+                            "h": round(bh, 5),
+                        },
+                    }
+                    for i, tok in enumerate(tokens)
+                ]
+
+                lines.append({
+                    "text": text,
+                    "confidence": round(float(conf), 4),
+                    "bbox": bbox,
+                    "words": words,
+                })
+                confidences.append(float(conf))
+
+            mean_conf = (sum(confidences) / len(confidences)) if confidences else 0.0
+            lines.sort(key=lambda ln: (round(ln["bbox"]["y"], 3), ln["bbox"]["x"]))
+
+            return {
+                "ok": True,
+                "width": w,
+                "height": h,
+                "meanConfidence": round(mean_conf, 4),
+                "lines": lines,
+            }
+
+        except Exception as exc:
+            return {**_EMPTY_RESULT, "error": str(exc)}
+
+    def close(self) -> None:
+        self._reader = None
+
+
+# Keep PaddleOcrClient as an alias so any external code that imports it still works
+PaddleOcrClient = EasyOcrClient
+
+
+class PaddleOcrClient:
+    """
+    Cross-platform OCR client backed by PaddleOCR (requires Python ≤3.12 + paddlepaddle).
+    Drop-in replacement for VisionOcrClient / EasyOcrClient with the same public interface.
+    Thread-safe via lock. ~97% accuracy — best free local option on non-Mac systems.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._ocr = None
+
+    def _get_ocr(self):
+        if self._ocr is not None:
+            return self._ocr
+        from paddleocr import PaddleOCR  # type: ignore
+        self._ocr = PaddleOCR(use_angle_cls=True, lang="en", show_log=False)
+        return self._ocr
+
+    def available(self) -> bool:
+        try:
+            import paddleocr  # noqa: F401
+            import paddle      # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def recognize(
+        self,
+        image_path: Path,
+        *,
+        fast: bool = False,
+        language_correction: bool = True,
+    ) -> Dict[str, Any]:
+        if not self.available():
+            return {**_EMPTY_RESULT, "error": "PaddleOCR not installed (needs Python ≤3.12)"}
+        try:
+            img = cv2.imread(str(image_path))
+            if img is None:
+                return {**_EMPTY_RESULT, "error": f"Cannot read image: {image_path}"}
+            h, w = img.shape[:2]
+            with self._lock:
+                ocr = self._get_ocr()
+                raw = ocr.ocr(str(image_path), cls=True)
+            lines: List[Dict[str, Any]] = []
+            confidences: List[float] = []
+            page_result = (raw[0] if raw and raw[0] else []) or []
+            for item in page_result:
+                if item is None:
+                    continue
+                pts, (text, conf) = item
+                xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+                bx = max(0.0, min(xs) / w); by = max(0.0, min(ys) / h)
+                bw = max(0.002, (max(xs) - min(xs)) / w)
+                bh = max(0.002, (max(ys) - min(ys)) / h)
+                bbox = {"x": round(bx,5), "y": round(by,5), "w": round(bw,5), "h": round(bh,5)}
+                tokens = text.split()
+                word_step = bw / max(1, len(tokens))
+                words = [{"text": tok, "bbox": {"x": round(bx+i*word_step,5), "y": round(by,5),
+                          "w": round(max(0.005, word_step*0.9),5), "h": round(bh,5)}}
+                         for i, tok in enumerate(tokens)]
+                lines.append({"text": text, "confidence": round(float(conf),4), "bbox": bbox, "words": words})
+                confidences.append(float(conf))
+            mean_conf = (sum(confidences) / len(confidences)) if confidences else 0.0
+            lines.sort(key=lambda ln: (round(ln["bbox"]["y"], 3), ln["bbox"]["x"]))
+            return {"ok": True, "width": w, "height": h,
+                    "meanConfidence": round(mean_conf, 4), "lines": lines}
+        except Exception as exc:
+            return {**_EMPTY_RESULT, "error": str(exc)}
+
+    def close(self) -> None:
+        self._ocr = None
+
+
+def create_ocr_client():
+    """
+    Auto-select the best available OCR engine:
+      1. macOS + Swift binary  →  VisionOcrClient  (~99% accuracy, Mac-only)
+      2. PaddleOCR installed   →  PaddleOcrClient  (~97% accuracy, all OS, needs Python ≤3.12)
+      3. EasyOCR installed     →  EasyOcrClient    (~82% accuracy, all OS, Python 3.15 OK)
+    Priority is accuracy-first; falls through to the next if unavailable.
+    """
+    # Tier 1 — Mac native Swift Vision (highest accuracy, no extra install)
+    if platform.system() == "Darwin":
+        swift_bin = Path(__file__).resolve().parent / "bin" / "vision_ocr"
+        if swift_bin.exists():
+            return VisionOcrClient(swift_bin)
+
+    # Tier 2 — PaddleOCR (best free cross-platform, requires Python ≤3.12)
+    paddle_client = PaddleOcrClient()
+    if paddle_client.available():
+        return paddle_client
+
+    # Tier 3 — EasyOCR (works on Python 3.15, lowest accuracy of the three)
+    return EasyOcrClient()
 
 
 class VisionOcrClient:
@@ -248,7 +469,7 @@ def _should_check_orientation(raw_res: Dict[str, Any]) -> bool:
 def detect_upright_rotation(
     bgr: Any,
     raw_res: Dict[str, Any],
-    vision: VisionOcrClient,
+    vision: Any,  # PaddleOcrClient or VisionOcrClient
     cache_dir: Path,
     tag: str,
 ) -> int:

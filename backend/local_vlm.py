@@ -1,4 +1,5 @@
 import gc
+import platform
 import re
 import threading
 import time
@@ -46,6 +47,9 @@ class LocalVlmOcr:
         self._last_used = 0.0
 
     def available(self) -> bool:
+        # mlx-vlm only runs on Apple Silicon (macOS + arm64)
+        if platform.system() != "Darwin" or platform.machine() != "arm64":
+            return False
         try:
             import mlx_vlm  # noqa: F401
             return True
